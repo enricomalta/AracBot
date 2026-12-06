@@ -424,7 +424,7 @@ MIT License - Veja o arquivo LICENSE para detalhes
 
 <div align="center">
 
-**Feito com ❤️ para a comunidade de trading em criptodivisas**
+**Feito com ❤️ para a comunidade de trading em cripto**
 
 ⭐ Se este projeto foi útil, considere deixar uma estrela!
 
