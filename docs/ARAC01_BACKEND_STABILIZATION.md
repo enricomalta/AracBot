@@ -197,7 +197,34 @@ SIGNAL_FRESHNESS_CANDLES  = 6          — maior lag "comprável" (5) + 1 de tol
 7. Validação ao vivo com Supabase/Binance reais continua pendente de credenciais
    (executar `python tests/run_all.py` + um ciclo de staging quando disponível).
 
-## 10. Como validar manualmente
+## 10. Portabilidade da suíte (Windows / versões locais)
+
+Primeira rodada do usuário (Windows, Python 3.13) expôs três fragilidades, todas corrigidas:
+
+1. **`sentry_sdk.init(..., enable_logs=True)`** quebrava o import de `api.server`
+   com SDKs que não conhecem a opção (`TypeError: Unknown option 'enable_logs'`).
+   `init_sentry` agora degrada em dois níveis (com/sem `enable_logs`), testado
+   contra sentry-sdk 2.19.2 e 3.0.x — qualquer versão local ou do Vercel funciona.
+2. **Re-wrap de stdout/stderr no Windows**: cada chamada de `setup_logging`
+   recriava `TextIOWrapper(sys.stdout.buffer)`; o GC do wrapper antigo fechava o
+   buffer compartilhado e o processo morria com
+   `ValueError('I/O operation on closed file.')` + `lost sys.stderr` (mecanismo
+   reproduzido). Agora usa `stream.reconfigure(encoding='utf-8')`, que não cria
+   objetos novos.
+3. **`.env` local vazando nos testes** (`load_dotenv`): `SENTRY_DSN` e
+   `ALERT_WEBHOOK_URL` são forçados a vazio nos módulos de teste e no `conftest`
+   — nenhum evento vai para Sentry real e nenhum webhook dispara durante os
+   testes (requisito "sem credenciais de produção nos testes").
+4. Handlers de logging presos a buffers de `redirect_stdout` são desmontados ao
+   fim de cada teste (`fresh_logging`), evitando flush em arquivo fechado no
+   shutdown do interpretador.
+5. Offsets de timestamp dos fixtures usam aritmética pura de `datetime`
+   (`build_*(..., base=...)`) em vez de `Series + pd.Timedelta`, eliminando o
+   DeprecationWarning de "generic unit" do NumPy observado em versões locais.
+
+Validação dupla executada: suíte 52/52 com sentry-sdk 3.0.2 **e** com 2.19.2.
+
+## 11. Como validar manualmente
 
 ```bash
 # 1. Suíte completa (52 testes, sem rede, sem banco real)

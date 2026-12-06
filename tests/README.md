@@ -51,3 +51,15 @@ Observação: rode sempre a partir da raiz do repositório (os artefatos de ML
 - `test_endpoint_security.py` muta `os.environ` no topo do módulo antes de
   importar `api.server`; ao adicionar módulos novos, mantenha este como o
   primeiro em ordem alfabética (ou use `run_all.py`, que isola por processo).
+- `SENTRY_DSN` e `ALERT_WEBHOOK_URL` são forçados a vazio no `conftest.py` e nos
+  módulos que importam `config.settings`/`api.server`: o `.env` local do
+  desenvolvedor (carregado por `load_dotenv`) **não** vaza para os testes —
+  nenhum evento vai para o Sentry real e nenhum webhook dispara.
+- `init_sentry` (api/common.py) é compatível com qualquer sentry-sdk 2.x/3.x
+  (degrada sem `enable_logs` em SDKs antigos) — validado contra 2.19.2 e 3.0.x.
+- No Windows, `setup_logging` usa `stream.reconfigure()` (nunca recrie
+  `TextIOWrapper` sobre o mesmo buffer: o GC do wrapper antigo fecha o buffer
+  compartilhado e mata o processo com "I/O operation on closed file").
+- Os fixtures aceitam `base=...` (datetime) para deslocar a janela temporal —
+  prefira aritmética pura de `datetime` a `Series + pd.Timedelta` nos testes
+  (DeprecationWarning de "generic unit" no NumPy).
