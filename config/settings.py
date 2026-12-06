@@ -15,6 +15,7 @@ class Settings:
     DATABASE_URL = os.getenv('DATABASE_URL', '')
     SUPABASE_URL = os.getenv('SUPABASE_URL', '').rstrip('/')
     SUPABASE_ANON_KEY = os.getenv('SUPABASE_ANON_KEY', '')
+    SUPABASE_SERVICE_ROLE_KEY = os.getenv('SUPABASE_SERVICE_ROLE_KEY', '')
     
     # API
     # The primary host can be blocked by an ISP, corporate proxy, or regional

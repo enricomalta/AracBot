@@ -15,7 +15,7 @@ from utils.request_helper import RobustRequestSession
 logger = logging.getLogger(__name__)
 
 class APIClient:
-    def __init__(self, db_manager):
+    def __init__(self, db_manager=None):
         self.base_url = settings.BINANCE_API_URL
         self.market_data_urls = list(dict.fromkeys([self.base_url, *settings.BINANCE_API_FALLBACK_URLS]))
         self.db = db_manager
@@ -69,18 +69,24 @@ class APIClient:
         df = pd.DataFrame(data, columns=columns)
         
         # Converter tipos
-        df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+        df['timestamp'] = pd.to_datetime(
+            df['timestamp'],
+            unit='ms',
+            utc=True
+        )
         for col in ['open', 'high', 'low', 'close', 'volume']:
             df[col] = df[col].astype(float)
         
         return df[['timestamp', 'open', 'high', 'low', 'close', 'volume']]
     
     def _parse_timestamp(self, timestamp_str: str) -> int:
-        """Converte string de timestamp para milissegundos"""
+        """Converte timestamp para milissegundos UTC."""
+
         if isinstance(timestamp_str, (int, float)):
             return int(timestamp_str)
-        
-        dt = pd.to_datetime(timestamp_str)
+
+        dt = pd.to_datetime(timestamp_str, utc=True)
+
         return int(dt.timestamp() * 1000)
     
     def fetch_multiple_timeframes(self, symbol: str, timeframes: list = None) -> dict:
@@ -100,44 +106,167 @@ class APIClient:
         
         return timeframe_data
     
-    def get_historical_data(self, symbol: str, timeframe: str, 
-                           start_date: datetime, end_date: datetime) -> pd.DataFrame:
+    def get_historical_data(
+        self,
+        symbol: str,
+        timeframe: str,
+        start_date: datetime,
+        end_date: datetime
+    ) -> pd.DataFrame:
         """
-        Busca dados históricos com cache: primeiro verifica banco, senão busca da API
+        Busca dados históricos completos da Binance.
+
+        Diferente de uma chamada simples a fetch_klines(), esta função
+        utiliza paginação para superar o limite de 1000 candles por requisição.
         """
-        # Calcular pontos esperados (para 1h)
-        expected_points = int((end_date - start_date).total_seconds() / 3600)
-        
-        # Verificar cache no banco
-        cached_data = self.db.get_price_data(symbol, timeframe, start_date, end_date)
-        
-        if not cached_data.empty and len(cached_data) >= expected_points * 0.9:
-            # Usar cache se tiver dados suficientes
-            logger.info(f"Using cached data for {symbol} {timeframe} ({len(cached_data)} records)")
-            # print(f"Using cached data: {len(cached_data)} records")
-            return cached_data
-        
-        # Buscar da API se cache insuficiente
-        logger.info(f"Fetching fresh data from API for {symbol} {timeframe}")
-        print(f"Fetching fresh data from API")
-        df = self.fetch_klines(
-            symbol, timeframe, 
-            start_time=start_date.isoformat(),
-            end_time=end_date.isoformat(),
-            limit=1000
+
+        # Quantidade aproximada esperada para timeframes em horas.
+        timeframe_hours = {
+            "1m": 1 / 60,
+            "3m": 3 / 60,
+            "5m": 5 / 60,
+            "15m": 15 / 60,
+            "30m": 30 / 60,
+            "1h": 1,
+            "2h": 2,
+            "4h": 4,
+            "6h": 6,
+            "8h": 8,
+            "12h": 12,
+            "1d": 24,
+        }
+
+        interval_hours = timeframe_hours.get(timeframe)
+
+        if interval_hours is not None:
+            expected_points = int(
+                (end_date - start_date).total_seconds()
+                / 3600
+                / interval_hours
+            )
+        else:
+            expected_points = 0
+
+        cached_data = pd.DataFrame()
+
+        # ---------------------------------------------------------
+        # 1. Tentar cache
+        # ---------------------------------------------------------
+        if self.db is not None:
+            try:
+                cached_data = self.db.get_price_data(
+                    symbol,
+                    timeframe,
+                    start_date,
+                    end_date
+                )
+
+                if (
+                    not cached_data.empty
+                    and expected_points > 0
+                    and len(cached_data) >= expected_points * 0.9
+                ):
+                    logger.info(
+                        "Using cached data for %s %s (%s records)",
+                        symbol,
+                        timeframe,
+                        len(cached_data)
+                    )
+
+                    cached_data = (
+                        cached_data
+                        .sort_values("timestamp")
+                        .drop_duplicates(subset=["timestamp"])
+                        .reset_index(drop=True)
+                    )
+
+                    return cached_data
+
+            except Exception as exc:
+                logger.warning(
+                    "Database cache unavailable: %s",
+                    exc
+                )
+
+        # ---------------------------------------------------------
+        # 2. Buscar histórico completo com paginação
+        # ---------------------------------------------------------
+        logger.info(
+            "Fetching historical data from Binance for %s %s: %s -> %s",
+            symbol,
+            timeframe,
+            start_date,
+            end_date
         )
-        
+
+        print(
+            f"Fetching historical data from Binance "
+            f"({start_date} -> {end_date})"
+        )
+
+        df = self.get_full_historical_data(
+            symbol=symbol,
+            timeframe=timeframe,
+            start_date=start_date,
+            end_date=end_date,
+            limit_per_request=1000
+        )
+
+        # ---------------------------------------------------------
+        # 3. Validar resultado
+        # ---------------------------------------------------------
         if df is not None and not df.empty:
-            # Salvar no cache
-            self.db.save_price_data(df, symbol, timeframe)
-            logger.info(f"Saved {len(df)} records to cache")
+            df = (
+                df
+                .sort_values("timestamp")
+                .drop_duplicates(subset=["timestamp"])
+                .reset_index(drop=True)
+            )
+
+            logger.info(
+                "Historical data ready: %s candles (%s -> %s)",
+                len(df),
+                df["timestamp"].iloc[0],
+                df["timestamp"].iloc[-1]
+            )
+
+            # Proteção contra retorno parcial inesperado
+            if expected_points > 0:
+                coverage = len(df) / expected_points
+
+                if coverage < 0.9:
+                    logger.warning(
+                        "Historical dataset may be incomplete: "
+                        "%s/%s candles (%.1f%% coverage)",
+                        len(df),
+                        expected_points,
+                        coverage * 100
+                    )
+
             return df
-        
-        # Retornar cache se API falhar
+
+        # ---------------------------------------------------------
+        # 4. Fallback para cache
+        # ---------------------------------------------------------
         if not cached_data.empty:
-            logger.warning("API fetch failed, using cached data")
-            return cached_data
-        
+            logger.warning(
+                "API fetch failed, using cached data (%s records)",
+                len(cached_data)
+            )
+
+            return (
+                cached_data
+                .sort_values("timestamp")
+                .drop_duplicates(subset=["timestamp"])
+                .reset_index(drop=True)
+            )
+
+        logger.error(
+            "Could not obtain historical data for %s %s",
+            symbol,
+            timeframe
+        )
+
         return None
 
     def get_full_historical_data(self, symbol: str, timeframe: str,
@@ -151,8 +280,8 @@ class APIClient:
             end_date = datetime.now()
 
         all_batches = []
-        current_start = pd.to_datetime(start_date)
-        end_ts = pd.to_datetime(end_date)
+        current_start = pd.to_datetime(start_date, utc=True)
+        end_ts = pd.to_datetime(end_date, utc=True)
 
         logger.info(
             f"Fetching full historical data for {symbol} {timeframe} from "
@@ -198,10 +327,17 @@ class APIClient:
         full_df = full_df.sort_values('timestamp').drop_duplicates(subset=['timestamp'])
 
         if not full_df.empty:
-            try:
-                self.db.save_price_data(full_df, symbol, timeframe)
-            except Exception as e:
-                logger.warning(f"Could not cache full historical dataset: {e}")
+            if self.db is not None:
+                try:
+                    self.db.save_price_data(
+                        full_df,
+                        symbol,
+                        timeframe
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"Could not cache full historical dataset: {e}"
+                    )
 
         logger.info(f"Full historical dataset ready: {len(full_df)} rows")
         return full_df
