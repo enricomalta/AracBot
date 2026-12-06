@@ -443,7 +443,73 @@ rejeitada. Suíte: **80 testes** (72 preservados + 8), runner puro e pytest.
   (`QStash rejected the publish (HTTP 4xx): {"error": "..."}`) — diagnóstico
   direto sem nova rodada de adivinhação.
 
-## 16. Como validar manualmente
+## 17. ARAC-01.6 — Verificação de integridade do QStash
+
+### Causa raiz (comprovada antes da correção)
+
+Com o publish corrigido (01.5), o QStash passou a entregar as mensagens, mas o
+worker rejeitava **toda** entrega com
+`401 {"detail":"QStash body integrity check failed"}` — e `analysis_runs`
+permanecia vazia. Assinatura HMAC e claims iss/sub/exp/nbf **passavam**; só a
+comparação do hash do corpo falhava.
+
+**Fonte oficial** (upstash/qstash-py, `qstash/receiver.py`, verificação de corpo):
+
+```python
+body_hash_b64 = base64.urlsafe_b64encode(hashlib.sha256(body.encode()).digest()).decode().rstrip("=")
+if not hmac.compare_digest(body_claim.rstrip("="), body_hash_b64):
+```
+
+O SDK oficial **normaliza o padding da claim recebida** (`body_claim.rstrip("=")`)
+antes de comparar. Nossa implementação comparava a claim diretamente: quando o
+QStash emite a claim `body` **com padding** (SHA-256 de 32 bytes → base64url com
+exatamente um `=` final), a comparação de string falha. A doc oficial
+(howto/signature) confirma o protocolo e o requisito de usar o **body bruto**
+(nós já usávamos `await request.body()` ✓ — sem reserialização).
+
+**Reprodução antes do fix** (assinatura construída conforme o SDK oficial —
+claim `body` com padding, segmento de assinatura sem padding, JWT canônico):
+`401 {"detail":"QStash body integrity check failed"}` — o erro exato de
+produção, com uma assinatura que o SDK oficial aceita.
+
+### Correção (`api/common.py` — alinhamento ao SDK oficial)
+
+1. Corpo: `body_claim.rstrip("=")` antes do `hmac.compare_digest` — idêntico ao
+   oficial; aceita claim com/sem padding.
+2. Assinatura: `parts[2].rstrip("=")` — PyJWT (usado pelo oficial) decodifica
+   segmentos base64url com ou sem padding.
+3. Claims obrigatórias: `iss/sub/exp/nbf` agora **exigidas** (antes, `nbf`
+   ausente era aceito por default) — alinhado ao
+   `require=["iss","sub","exp","nbf"]` do PyJWT no SDK oficial. Verificação
+   **endurecida**, não flexibilizada.
+
+### Testes (`tests/test_qstash_receiver_protocol.py`, 14 novos)
+
+Builder de assinaturas **independente** (implementa os passos manuais da doc
+oficial com padding configurável — não usa `tests/helpers` nem `api.common`),
+cobrindo: claim com padding (caso de produção) e sem padding, assinatura com
+padding, corpo adulterado, JSON com espaços/unicode/emoji, assinatura inválida,
+expirada, sub incorreto, rotação current→next key, key vazia, claim ausente
+(novo endurecimento), claim body ausente e token sem vazamento em erros.
+**Oráculo PyJWT** (a mesma lib criptográfica do SDK oficial, dev-only em
+`requirements-dev.txt`): `jwt.encode` oficial → nosso verifier aceita; nosso
+formato → decodificado por PyJWT com as opções exatas do SDK. O helper
+`make_qstash_signature` dos testes antigos produzia apenas o formato canônico
+sem padding — limitação documentada (tests/README.md), coberta pelo módulo novo.
+
+Suíte: **94 testes** (80 preservados + 14), runner puro **e** pytest, exit 0;
+validada também no ambiente limpo instalado do zero. Nenhuma dependência nova
+em runtime; autenticação e assinaturas preservadas.
+
+### Limitações
+
+- Sem acesso a entregas reais do QStash (credenciais), a validação definitiva
+  é a execução em produção: 202 → QStash delivered → worker sem 401 →
+  `analysis_runs` com linha nova → status `completed`.
+- Se o QStash variar qualquer outro aspecto do JWT, cada caso agora tem teste
+  próprio para diagnóstico rápido.
+
+## 18. Como validar manualmente
 
 ```bash
 # 1. Suíte completa (52 testes, sem rede, sem banco real)

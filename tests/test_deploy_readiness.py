@@ -170,7 +170,7 @@ def test_dev_dependencies_stay_out_of_runtime_manifests():
     pyproject.toml bloats the function bundle for no benefit."""
     runtime_manifests = " ".join(_parse_pyproject()["project"]["dependencies"]) + " " + (
         ROOT / "requirements.txt").read_text(encoding="utf-8")
-    for dev_dist in ("pytest", "httpx", "uv"):
+    for dev_dist in ("pytest", "httpx", "uv", "pyjwt"):
         assert not re.search(rf"^\s*{dev_dist}[\s<>=!~]", runtime_manifests, re.MULTILINE), (
             f"dev dependency {dev_dist} leaked into a runtime manifest"
         )

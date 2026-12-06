@@ -2,3 +2,4 @@
 # requirements.txt; nothing here is imported by api/ or the bot itself.
 pytest>=7.0.0
 httpx>=0.24.0  # required by fastapi.testclient
+PyJWT>=2.0.0  # test oracle: same crypto verifier the official QStash SDK uses
