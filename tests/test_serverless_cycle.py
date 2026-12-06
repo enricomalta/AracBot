@@ -7,7 +7,7 @@ stability, exit flow with release-on-failure, and the worker marking the
 analysis run as failed (never fake success).
 """
 import contextlib
-import json
+import os
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -15,11 +15,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+# Tests must never reach real observability/notification services even when a
+# developer .env exists (load_dotenv does not override existing variables).
+os.environ["SENTRY_DSN"] = ""
+os.environ["ALERT_WEBHOOK_URL"] = ""
+
 import pandas as pd  # noqa: E402
 
 from config.settings import settings  # noqa: E402
 from helpers import make_qstash_signature, run_tests  # noqa: E402
-from pattern_fixtures import build_noise, build_triangle, build_double_bottom  # noqa: E402
+from pattern_fixtures import (  # noqa: E402
+    BASE,
+    build_double_bottom,
+    build_noise,
+    build_triangle,
+)
 
 FAKE_DB_URL = "postgresql://fake:fake@fake.supabase.co:6543/postgres"
 
@@ -129,8 +139,7 @@ def _series_with_fresh_triangle():
     Window = tail(72) covers abs 28..99; detection offset 68; lag 3 (fresh).
     """
     noise = build_noise(52, seed=42, start=66000.0, step=45.0)
-    fixture = build_triangle()
-    fixture["timestamp"] = fixture["timestamp"] + pd.Timedelta(hours=52)
+    fixture = build_triangle(base=BASE + timedelta(hours=52))
     return pd.concat([noise, fixture], ignore_index=True)
 
 
@@ -142,10 +151,8 @@ def _series_with_old_triangle():
     with lag 31, far beyond the freshness policy.
     """
     head = build_noise(24, seed=46, start=66000.0, step=45.0)
-    fixture = build_triangle()
-    fixture["timestamp"] = fixture["timestamp"] + pd.Timedelta(hours=24)
-    tail = build_noise(28, seed=43, start=66900.0, step=45.0)
-    tail["timestamp"] = tail["timestamp"] + pd.Timedelta(hours=72)
+    fixture = build_triangle(base=BASE + timedelta(hours=24))
+    tail = build_noise(28, seed=43, start=66900.0, step=45.0, base=BASE + timedelta(hours=72))
     return pd.concat([head, fixture, tail], ignore_index=True)
 
 
@@ -206,8 +213,7 @@ def test_double_bottom_recorded_but_blocked_by_risk_dictionary():
     with patched_settings(DATABASE_URL=FAKE_DB_URL, SENTIMENT_ENABLED=False,
                           ALERT_WEBHOOK_URL="", ENABLE_LIVE_TRADING=False):
         noise = build_noise(52, seed=44, start=63500.0, step=40.0)
-        fixture = build_double_bottom()
-        fixture["timestamp"] = fixture["timestamp"] + pd.Timedelta(hours=52)
+        fixture = build_double_bottom(base=BASE + timedelta(hours=52))
         history = pd.concat([noise, fixture], ignore_index=True)  # detection at abs 94, lag 5
         db = RecordingDB()
         tracker, _ = _build_tracker(db, _current_price_df(62000.0), history)
@@ -292,8 +298,7 @@ def test_dedupe_key_stable_across_consecutive_cycles():
         history = _series_with_fresh_triangle()
         t1, _ = _build_tracker(db1, _current_price_df(66650.0), history)
         t1.run_serverless_cycle()
-        new_candle = build_noise(1, seed=45, start=66810.0)
-        new_candle["timestamp"] = [history.iloc[-1]["timestamp"] + pd.Timedelta(hours=1)]
+        new_candle = build_noise(1, seed=45, start=66810.0, base=history.iloc[-1]["timestamp"] + timedelta(hours=1))
         slid = pd.concat([history, new_candle], ignore_index=True)  # window slides; old candles keep their identity
         t2, _ = _build_tracker(db2, _current_price_df(66800.0), slid)
         t2.run_serverless_cycle()

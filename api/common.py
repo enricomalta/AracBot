@@ -16,8 +16,16 @@ from config.settings import settings
 
 
 def init_sentry() -> None:
-    if settings.SENTRY_DSN:
-        sentry_sdk.init(dsn=settings.SENTRY_DSN, enable_logs=True, send_default_pii=False)
+    if not settings.SENTRY_DSN:
+        return
+    options = {"dsn": settings.SENTRY_DSN, "send_default_pii": False}
+    try:
+        # `enable_logs` exists only in recent SDK releases; keep the API module
+        # importable with any sentry-sdk 2.x/3.x (an older local SDK used to
+        # raise TypeError and crash the whole deployment at import time).
+        sentry_sdk.init(**options, enable_logs=True)
+    except TypeError:
+        sentry_sdk.init(**options)
 
 
 def require_bearer(request: Request, expected_secret: str) -> None:

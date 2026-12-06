@@ -14,6 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ.update({
+    # Tests must never reach real observability/notification services even when
+    # a developer .env exists (load_dotenv does not override existing vars).
+    "SENTRY_DSN": "",
+    "ALERT_WEBHOOK_URL": "",
     "PUBLIC_BASE_URL": "https://aracbot-test.example.com",
     "CRON_TRIGGER_SECRET": "test-cron-secret",
     "QSTASH_TOKEN": "test-qstash-token",

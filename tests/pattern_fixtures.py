@@ -13,10 +13,10 @@ import pandas as pd
 BASE = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
 
 
-def df_from(closes, highs, lows, volumes):
+def df_from(closes, highs, lows, volumes, base=BASE):
     n = len(closes)
     return pd.DataFrame({
-        "timestamp": pd.date_range(BASE, periods=n, freq="1h"),
+        "timestamp": pd.date_range(base, periods=n, freq="1h"),
         "open": np.asarray(closes, dtype=float),
         "high": np.asarray(highs, dtype=float),
         "low": np.asarray(lows, dtype=float),
@@ -25,7 +25,7 @@ def df_from(closes, highs, lows, volumes):
     })
 
 
-def build_triangle():
+def build_triangle(base=None):
     """Symmetrical triangle with confirmed upward breakout.
 
     Fires at index 44 of 48 (lag 3) with confidence 0.80 (volume-confirmed
@@ -46,10 +46,10 @@ def build_triangle():
     highs = closes + 60
     lows = closes - 60
     volumes = np.concatenate([np.full(24, 100.0), np.full(20, 70.0), np.full(1, 70.0), np.full(3, 160.0)])
-    return df_from(closes, highs, lows, volumes)
+    return df_from(closes, highs, lows, volumes, base=base or BASE)
 
 
-def build_double_bottom():
+def build_double_bottom(base=None):
     """Double bottom with bullish RSI divergence and rising volume.
 
     Fires at indices 39..42 of 48 (freshest lag 5) with confidence 0.95.
@@ -70,10 +70,10 @@ def build_double_bottom():
     volumes = np.full(n, 100.0)
     volumes[19:23] = 90.0
     volumes[35:39] = 130.0  # vol2 > vol1 * 1.1
-    return df_from(closes, highs, lows, volumes)
+    return df_from(closes, highs, lows, volumes, base=base or BASE)
 
 
-def build_flags():
+def build_flags(base=None):
     """Bullish flag: strong prior move + tight low-volume consolidation.
 
     Fires at indices 31..34 of 40 (freshest lag 5) with confidence 0.75.
@@ -89,10 +89,10 @@ def build_flags():
     volumes = np.full(n, 100.0)
     volumes[19:29] = 90.0
     volumes[29:34] = 70.0
-    return df_from(closes, highs, lows, volumes)
+    return df_from(closes, highs, lows, volumes, base=base or BASE)
 
 
-def build_head_shoulders():
+def build_head_shoulders(base=None):
     """Textbook head-and-shoulders: three peaks, two necklines.
 
     The detector runs from 51 candles (loop range(40, len-10)); this fixture
@@ -120,11 +120,11 @@ def build_head_shoulders():
     return df_from(closes, highs, lows, np.full(n, 100.0))
 
 
-def build_noise(length, seed=11, start=66000.0, step=60.0):
+def build_noise(length, seed=11, start=66000.0, step=60.0, base=None):
     """Mild random walk that triggers no pattern (used as window filler)."""
     rng = np.random.default_rng(seed)
     closes = start + np.cumsum(rng.normal(0, step, length))
-    return df_from(closes, closes + 120, closes - 120, rng.uniform(50, 200, length))
+    return df_from(closes, closes + 120, closes - 120, rng.uniform(50, 200, length), base=base or BASE)
 
 
 # Freshest possible detection lags measured from the fixtures (newest candle

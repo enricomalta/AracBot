@@ -5,7 +5,6 @@ from datetime import datetime, timedelta
 import logging
 from typing import Optional
 import sys
-import io
 import warnings
 import os
 
@@ -30,10 +29,18 @@ def setup_logging(level=logging.INFO):
     stdout is always a handler (captured by Vercel runtime logs). The file
     handler is best-effort and silently skipped on read-only filesystems.
     """
-    # Configurar o stdout para UTF-8 no Windows
+    # Configurar o stdout para UTF-8 no Windows. reconfigure() ajusta a
+    # codificação no próprio objeto: recriar o wrapper (TextIOWrapper sobre o
+    # mesmo buffer) em chamadas repetidas fazia o GC do wrapper antigo fechar o
+    # buffer compartilhado e quebrar stdout/stderr com
+    # "I/O operation on closed file" pelo resto do processo.
     if sys.platform == 'win32':
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
-        sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                if stream is not None and hasattr(stream, 'reconfigure'):
+                    stream.reconfigure(encoding='utf-8')
+            except (ValueError, OSError):
+                pass  # stream fechado/desanexado; o logging segue no handler existente
 
     
     # INFO+ usa formato limpo; DEBUG usa formato detalhado para troubleshooting.
