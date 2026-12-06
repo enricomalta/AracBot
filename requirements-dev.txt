@@ -1,0 +1,4 @@
+# Development-only dependencies (test suite). Runtime dependencies stay in
+# requirements.txt; nothing here is imported by api/ or the bot itself.
+pytest>=7.0.0
+httpx>=0.24.0  # required by fastapi.testclient

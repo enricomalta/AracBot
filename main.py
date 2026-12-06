@@ -88,8 +88,13 @@ class AdvancedBitcoinPatternTracker:
                 self.logger.warning("Sentiment collection failed: %s", exc)
 
         historical = self.api_client.fetch_klines(settings.SYMBOL, "1h", limit=100)
-        if historical is None or len(historical) < 50:
-            raise RuntimeError("Insufficient hourly candles for analysis")
+        if historical is None or len(historical) < settings.ANALYSIS_WINDOW_CANDLES:
+            raise RuntimeError(
+                f"Insufficient hourly candles for analysis: got "
+                f"{0 if historical is None else len(historical)}, need at least "
+                f"{settings.ANALYSIS_WINDOW_CANDLES} (detector and indicator warm-up minimums; "
+                f"see docs/ARAC01_BACKEND_STABILIZATION.md)"
+            )
         self.db.save_price_data(historical, settings.SYMBOL, "1h")
 
         features: dict = {}
@@ -106,17 +111,40 @@ class AdvancedBitcoinPatternTracker:
             )}
             features.update({"sentiment_score": sentiment_score, "oi_ratio": oi_ratio, "funding_rate": funding_rate})
 
-        signals = self.pattern_bot.analyze_market(historical.tail(24)) or []
-        candle_timestamp = historical.iloc[-1]["timestamp"]
+        # Analysis window sized by detector requirements (docs/ARAC01_BACKEND_
+        # STABILIZATION.md): head_shoulders needs 51 candles, triangles 44,
+        # flags 36, double top/bottom 31 and MACD features 34. Signals found
+        # deep in the window are persisted as telemetry context; only signals
+        # detected within SIGNAL_FRESHNESS_CANDLES of the newest candle may
+        # become trade suggestions, so historical patterns are never treated
+        # as current opportunities.
+        analysis_window = historical.tail(settings.ANALYSIS_WINDOW_CANDLES)
+        signals = self.pattern_bot.analyze_market(analysis_window) or []
+        window_len = len(analysis_window)
         for signal in signals:
             confidence = float(signal.get("confidence", 0))
             pattern = signal.get("pattern", "unknown")
             signal_type = signal.get("signal", "unknown").lower()
-            self.db.save_signal_for_analysis({"timestamp": now, "pattern": pattern, "confidence": confidence,
-                                              "signal": signal_type, "price": current_price,
-                                              "market_data": historical.tail(10).to_dict()})
+            signal_index = int(signal.get("index", -1))
+            if 0 <= signal_index < window_len:
+                signal_timestamp = analysis_window.iloc[signal_index]["timestamp"].to_pydatetime()
+                signal_price = float(signal.get("price", current_price) or current_price)
+                market_context = analysis_window.iloc[max(0, signal_index - 9):signal_index + 1].to_dict()
+            else:
+                # Defensive fallback for malformed detector output.
+                signal_timestamp = now
+                signal_price = current_price
+                market_context = historical.tail(10).to_dict()
+            self.db.save_signal_for_analysis({"timestamp": signal_timestamp, "pattern": pattern, "confidence": confidence,
+                                              "signal": signal_type, "price": signal_price,
+                                              "market_data": market_context})
             # No signal is allowed to buy by itself. A buy becomes a durable human-review suggestion.
             if signal_type != "buy" or confidence < settings.MIN_CONFIDENCE:
+                continue
+            # Freshness guard: a pattern completed long ago is historical
+            # context, not a current opportunity.
+            signal_lag = window_len - 1 - max(signal_index, 0)
+            if signal_lag > settings.SIGNAL_FRESHNESS_CANDLES:
                 continue
             position_size = self.risk_manager.calculate_position_size(confidence, 0.02, pattern)
             if position_size <= 0:
@@ -125,7 +153,7 @@ class AdvancedBitcoinPatternTracker:
             quantity = round(position_size / entry_price, 6)
             if quantity <= 0:
                 continue
-            suggestion = {"dedupe_key": f"{settings.SYMBOL}:{pattern}:buy:{candle_timestamp}", "symbol": settings.SYMBOL,
+            suggestion = {"dedupe_key": f"{settings.SYMBOL}:{pattern}:buy:{signal_timestamp.isoformat()}", "symbol": settings.SYMBOL,
                           "pattern": pattern, "confidence": confidence, "entry_price": entry_price,
                           "position_size": position_size, "quantity": quantity,
                           "stop_loss": self.risk_manager.calculate_stop_loss(entry_price, "buy", 0.02),

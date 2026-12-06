@@ -158,7 +158,9 @@ class AdvancedMarketDataCollector:
                     'timestamp': datetime.fromtimestamp(int(latest['fundingTime']) / 1000),
                     'symbol': symbol,
                     'funding_rate': float(latest['fundingRate']),
-                    'mark_price': float(latest.get('fundingRate', 0)),  # Aproximado
+                    # /fapi/v1/fundingRate returns markPrice alongside fundingRate;
+                    # storing the funding rate here corrupted the price column.
+                    'mark_price': float(latest['markPrice']) if latest.get('markPrice') else None,
                     'raw_data': latest
                 }
                 
@@ -549,13 +551,14 @@ class AdvancedMarketDataCollector:
             
             elif table_name == 'funding_rate':
                 cursor.execute('''
-                    INSERT INTO funding_rates 
-                    (timestamp, symbol, funding_rate, created_at)
-                    VALUES (%s, %s, %s, %s)
+                    INSERT INTO funding_rates
+                    (timestamp, symbol, funding_rate, mark_price, created_at)
+                    VALUES (%s, %s, %s, %s, %s)
                 ''', (
                     data['timestamp'],
                     data['symbol'],
                     data.get('funding_rate'),
+                    data.get('mark_price'),
                     datetime.now()
                 ))
             

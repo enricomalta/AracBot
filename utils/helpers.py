@@ -9,12 +9,32 @@ import io
 import warnings
 import os
 
+def _resolve_log_file() -> Optional[str]:
+    """Resolve a writable log file path; None means stdout-only (serverless).
+
+    Vercel Functions run with a read-only application directory (/var/task), so
+    writing bot_execution.log there raises PermissionError and used to crash
+    every worker invocation during logging setup. Local runs keep the file.
+    """
+    path = os.getenv('LOG_FILE') or os.path.join(os.getcwd(), 'bot_execution.log')
+    try:
+        with open(path, 'a', encoding='utf-8'):
+            pass
+        return path
+    except OSError:
+        return None
+
 def setup_logging(level=logging.INFO):
-    """Configura logging para a aplicação com suporte a UTF-8"""
+    """Configura logging para a aplicação com suporte a UTF-8
+
+    stdout is always a handler (captured by Vercel runtime logs). The file
+    handler is best-effort and silently skipped on read-only filesystems.
+    """
     # Configurar o stdout para UTF-8 no Windows
     if sys.platform == 'win32':
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
         sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
+
     
     # INFO+ usa formato limpo; DEBUG usa formato detalhado para troubleshooting.
     if level <= logging.DEBUG:
@@ -67,16 +87,25 @@ def setup_logging(level=logging.INFO):
             append=False
         )
 
+    handlers = [logging.StreamHandler(sys.stdout)]
+    log_file = _resolve_log_file()
+    if log_file:
+        handlers.append(logging.FileHandler(log_file, mode='a', encoding='utf-8'))
+
     logging.basicConfig(
         level=level,
         format=log_format,
         datefmt=date_format,
-        handlers=[
-            logging.FileHandler('bot_execution.log', mode='a', encoding='utf-8'),
-            logging.StreamHandler(sys.stdout)
-        ],
+        handlers=handlers,
         force=True  # Força reconfiguração
     )
+
+    if log_file:
+        logging.getLogger(__name__).info("Logging enabled: stdout + file (%s)", log_file)
+    else:
+        logging.getLogger(__name__).info(
+            "File logging unavailable (read-only filesystem); logging to stdout only"
+        )
 
 def calculate_volatility(df: pd.DataFrame, window: int = 20) -> float:
     """Calcula volatilidade anualizada"""
