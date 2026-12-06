@@ -96,14 +96,25 @@ def _b64url(value: bytes) -> bytes:
 
 
 def verify_qstash(request: Request, raw_body: bytes) -> None:
-    """Verifies QStash's signed JWT including URL and exact raw body hash."""
+    """Verifies QStash's signed JWT including URL and exact raw body hash.
+
+    Padding-normalization and required-claims behavior follow the official SDK
+    (upstash/qstash-py qstash/receiver.py): PyJWT accepts padded/unpadded
+    base64url segments, `require=["iss","sub","exp","nbf"]` and the body hash
+    comparison is `hmac.compare_digest(body_claim.rstrip("="), body_hash_b64)`.
+    The missing claim normalization caused production rejections with
+    "QStash body integrity check failed" (ARAC-01.6): QStash can emit the body
+    claim padded while the JWT signature segment is unpadded.
+    """
     signature = request.headers.get("upstash-signature", "")
     parts = signature.split(".")
     if len(parts) != 3:
         raise HTTPException(status_code=401, detail="Missing QStash signature")
     signing_input = f"{parts[0]}.{parts[1]}".encode()
+    # PyJWT-compatible: accept the signature segment with or without padding.
+    received_signature = parts[2].rstrip("=")
     valid_signature = any(
-        key and hmac.compare_digest(_b64url(hmac.new(key.encode(), signing_input, hashlib.sha256).digest()).decode(), parts[2])
+        key and hmac.compare_digest(received_signature, _b64url(hmac.new(key.encode(), signing_input, hashlib.sha256).digest()).decode())
         for key in (settings.QSTASH_CURRENT_SIGNING_KEY, settings.QSTASH_NEXT_SIGNING_KEY)
     )
     if not valid_signature:
@@ -112,11 +123,17 @@ def verify_qstash(request: Request, raw_body: bytes) -> None:
         payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
     except (ValueError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=401, detail="Invalid QStash payload") from exc
+    if not isinstance(payload, dict) or not all(claim in payload for claim in ("iss", "sub", "exp", "nbf")):
+        # Official SDK: PyJWT require=["iss","sub","exp","nbf"].
+        raise HTTPException(status_code=401, detail="Invalid QStash payload claims")
     now = time.time()
     expected_url = f"{settings.PUBLIC_BASE_URL}/api/worker"
-    if payload.get("iss") != "Upstash" or payload.get("sub") != expected_url or payload.get("exp", 0) < now or payload.get("nbf", now) > now:
+    if payload.get("iss") != "Upstash" or payload.get("sub") != expected_url or payload.get("exp") < now or payload.get("nbf") > now:
         raise HTTPException(status_code=401, detail="Expired or misaddressed QStash message")
-    if not hmac.compare_digest(payload.get("body", ""), _b64url(hashlib.sha256(raw_body).digest()).decode()):
+    # Official SDK: compare after stripping padding from BOTH sides — the
+    # incoming claim may be padded base64url (ARAC-01.6 root cause).
+    body_claim = str(payload.get("body", "")).rstrip("=")
+    if not hmac.compare_digest(body_claim, _b64url(hashlib.sha256(raw_body).digest()).decode()):
         raise HTTPException(status_code=401, detail="QStash body integrity check failed")
 
 
