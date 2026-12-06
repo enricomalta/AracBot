@@ -338,7 +338,53 @@ Falha real nunca deve virar "sucesso": POST sem enqueue válido → 500/401
   do pyproject; para determinismo total, gerar localmente (`uv lock`) e
   commitar — os testes de paridade já garantem coerência entre manifests.
 
-## 12. Como validar manualmente
+## 13. ARAC-01.4 — Roteamento entre Next.js e FastAPI na Vercel
+
+### Diagnóstico (evidências coletadas)
+
+`POST aracbot.vercel.app/api/cron` → **HTML do dashboard, HTTP 200**, headers
+`X-Powered-By: Next.js`, `X-Matched-Path: /[...slug]`. Auditoria:
+
+1. Este repositório **não contém frontend em nenhum ref** (`git log --all
+   --diff-filter=A -- package.json next.config.* app/**` vazio; nenhum branch
+   remoto tem `package.json`/`app/`; commit `7a4e1022` — base da sessão de
+   frontend — não existe neste histórico).
+2. Logo o deployment em `aracbot.vercel.app` vem de **outra fonte** (repo
+   privado ou deploy CLI do diretório local). Patch exato entregue em
+   `deploy/frontend-patch/` (route.ts de 404 JSON + rewrites opcionais + runbook).
+3. **Causa raiz**: no projeto Next.js, a catch-all `app/[...slug]/page.tsx`
+   casa `/api/cron` (precedência: estático > dinâmico > catch-all; `/api/*`
+   não é reservado) e responde HTML 200 — a requisição **nunca chega ao
+   FastAPI** (sem execuções Python, sem `analysis_runs`). O 200 do cron-job.org
+   era o próprio frontend mascarando a falha.
+4. Arquitetura correta: **dois projetos Vercel, dois domínios** — backend com
+   `PUBLIC_BASE_URL` = URL própria (QStash publica/valida contra ela) e
+   cron-job.org em POST `<backend>/api/cron`; frontend recebe patch que
+   devolve **404 JSON** em `/api/*` desconhecido (nunca HTML) e preserva as
+   rotas nativas. `deploy/frontend-patch/README.md` tem o runbook completo
+   (contrato HTTP, ordem de execução, verificação ponta a ponta).
+
+### Correções no backend (este repo)
+
+- `api/server.py`: handler global de exceção — toda falha não tratada (ex.:
+  QStash/Supabase fora) responde **500 JSON** estruturado (antes escapava
+  `text/plain` do Starlette — mesma família de falha mascarada). Sentry segue
+  capturando.
+- Novo módulo `tests/test_api_http_contract.py` (8 testes): superfície `/api`
+  **JSON-only** (jamais `text/html`), 404 JSON para endpoint inexistente,
+  falha de enqueue nunca mascarada como 200/202, sem `/docs`/`/redoc` HTML.
+- Suíte: **72 testes** (64 preservados + 8 novos), runner puro e pytest.
+
+### Limitações
+
+- Código do frontend inacessível neste ambiente: patch entregue como arquivo
+  exato; `npm run build`/typecheck do frontend não executados aqui.
+- `vercel build` real exige projeto vinculado — comprovação de roteamento em
+  produção depende do redeploy pelo runbook (etapas 1–7).
+- **ARAC-01 permanece formalmente aberta até a execução ponta a ponta em
+  produção** (202 do cron → QStash → worker com ML → `analysis_runs` completed).
+
+## 14. Como validar manualmente
 
 ```bash
 # 1. Suíte completa (52 testes, sem rede, sem banco real)
