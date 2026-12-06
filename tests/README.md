@@ -63,3 +63,8 @@ Observação: rode sempre a partir da raiz do repositório (os artefatos de ML
 - Os fixtures aceitam `base=...` (datetime) para deslocar a janela temporal —
   prefira aritmética pura de `datetime` a `Series + pd.Timedelta` nos testes
   (DeprecationWarning de "generic unit" no NumPy).
+- **Nunca simule filesystem não-gravável com `os.chmod(dir, 0o555)`**: no
+  Windows o chmod mapeia para o atributo DOS read-only, que em diretórios é
+  ignorado (arquivos são criados dentro dele normalmente). Use mocks
+  determinísticos de `open` levantando `PermissionError`/`OSError(EROFS)`
+  (ver `test_setup_logging_survives_readonly_cwd`).
