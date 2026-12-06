@@ -6,7 +6,6 @@ import hashlib
 import hmac
 import json
 import time
-from urllib.parse import quote
 
 import requests
 import sentry_sdk
@@ -35,13 +34,36 @@ def require_bearer(request: Request, expected_secret: str) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+def _qstash_error_detail(response) -> str:
+    """Sanitized QStash error body for exceptions/logs (ARAC-01.5).
+
+    QStash returns the rejection reason as {"error": "<string>"}; raising
+    without it hid the actual cause (the previous production failure only said
+    '400 Client Error: Bad Request'). The token is scrubbed defensively.
+    """
+    text = (response.text or "").strip()[:500]
+    token = settings.QSTASH_TOKEN
+    if token:
+        text = text.replace(token, "***")
+    return text or f"HTTP {response.status_code} without body"
+
+
 def enqueue_hourly_cycle() -> str:
     """Durably enqueue work before responding to cron-job.org."""
     if not settings.QSTASH_TOKEN or not settings.PUBLIC_BASE_URL:
         raise RuntimeError("QSTASH_TOKEN and PUBLIC_BASE_URL must be configured")
     worker_url = f"{settings.PUBLIC_BASE_URL}/api/worker"
+    if not worker_url.startswith(("http://", "https://")) or any(c in worker_url for c in "?# "):
+        raise RuntimeError(
+            f"PUBLIC_BASE_URL must be a clean http(s) origin for QStash, got: {worker_url}"
+        )
+    # The destination goes RAW in the path, exactly like the official SDK
+    # (upstash/qstash-py: destination_path() returns the URL unencoded and the
+    # path is f"/v2/publish/{destination}"). Percent-encoding the whole URL
+    # (previous behavior) makes QStash reject the publish with HTTP 400 — the
+    # encoded segment no longer starts with a valid http(s):// protocol.
     response = requests.post(
-        f"{settings.QSTASH_URL}/v2/publish/{quote(worker_url, safe='')}",
+        f"{settings.QSTASH_URL}/v2/publish/{worker_url}",
         headers={
             "Authorization": f"Bearer {settings.QSTASH_TOKEN}",
             "Content-Type": "application/json",
@@ -52,8 +74,21 @@ def enqueue_hourly_cycle() -> str:
         json={"source": "cron-job.org", "requested_at": int(time.time())},
         timeout=10,
     )
-    response.raise_for_status()
-    return response.json()["messageId"]
+    if not 200 <= response.status_code < 300:
+        raise RuntimeError(
+            f"QStash rejected the publish (HTTP {response.status_code}): "
+            f"{_qstash_error_detail(response)}"
+        )
+    try:
+        message_id = str(response.json()["messageId"])
+    except (ValueError, KeyError) as exc:
+        # A 2xx without messageId is not an accepted publish: never answer 202
+        # for an enqueue QStash did not confirm.
+        raise RuntimeError(
+            f"QStash returned HTTP {response.status_code} without a messageId: "
+            f"{_qstash_error_detail(response)}"
+        ) from exc
+    return message_id
 
 
 def _b64url(value: bytes) -> bytes:

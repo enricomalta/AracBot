@@ -29,6 +29,7 @@ Observação: rode sempre a partir da raiz do repositório (os artefatos de ML
 | `test_api_http_contract.py` | Contrato HTTP da superfície `/api` (ARAC-01.4): **todas as respostas são `application/json`, jamais HTML**; falha de enqueue nunca mascarada como sucesso; 404 JSON para endpoint inexistente; sem `/docs`/`/redoc`. Define env cedo (compartilha `PUBLIC_BASE_URL` com o módulo de endpoints por causa do cache de `config.settings` sob pytest). |
 | `test_endpoint_security.py` | Os 14 testes de endpoints da rodada de validação original (preservados 1:1) + validação de `DATABASE_URL` e alias do DatabaseManager. **Precisa ser o primeiro módulo** (define env antes de `config.settings` ser importado/cached). |
 | `test_deploy_readiness.py` | Prontidão de deploy (ARAC-01.3): dependências declaradas no pyproject.toml (fonte do build Vercel), paridade dirigida com requirements.txt (divergência local-only: matplotlib/seaborn), imports da cadeia serverless declarados, dev-deps fora dos manifests, sentry <3, runtime 3.12 fixado, vercel.json coerente e artefatos ML carregáveis. |
+| `test_qstash_publish.py` | Publicação no QStash (ARAC-01.5): destination **cru** no path (formato do SDK oficial — regressão da causa raiz do 400), cabeçalhos documentados, dedupe id horário estável, corpo do erro 400/401 aparece na exceção **sem vazar token**, 2xx sem `messageId` não é sucesso. Usa `FakeQStash` local (127.0.0.1). |
 | `test_historical_window.py` | Mapeamento e política de janela: mínimo estrutural de cada detector (positivo e negativo), warm-up do FeatureEngineer e constantes de política. Inclui tripwire do bug conhecido do `detect_head_shoulders`. |
 | `test_logging_serverless.py` | `setup_logging` em cwd somente leitura (Vercel), cwd gravável (arquivo local) e override por `LOG_FILE`. |
 | `test_market_data_collector.py` | `mark_price` do funding rate (campo real da API), INSERT em `funding_rates`, degradação silenciosa em erro de DB. |
@@ -48,6 +49,9 @@ Observação: rode sempre a partir da raiz do repositório (os artefatos de ML
 
 ## Convenções
 
+- **FakeQStash** (`fake_qstash.py`): servidor HTTP local que captura request
+  line/headers — usado para travar o formato de publicação no QStash sem
+  credenciais reais.
 - **Patch do frontend** (`deploy/frontend-patch/`): o roteamento `/api/*` em
   produção envolve dois projetos Vercel (backend aqui, Next.js em outra fonte).
   O patch (404 JSON em `/api/*` desconhecido + rewrites opcionais) é aplicado
