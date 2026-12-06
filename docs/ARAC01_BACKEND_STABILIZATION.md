@@ -224,6 +224,24 @@ Primeira rodada do usuário (Windows, Python 3.13) expôs três fragilidades, to
 
 Validação dupla executada: suíte 52/52 com sentry-sdk 3.0.2 **e** com 2.19.2.
 
+6. **Simulação de FS read-only no Windows**: `os.chmod(dir, 0o555)` não torna um
+   diretório inacritável no Windows — o chmod mapeia para o atributo DOS
+   read-only, que em diretórios é ignorado pelo sistema (arquivos continuam
+   sendo criados dentro dele; a escrita real é controlada por permissões NTFS).
+   Fontes: documentação do `os.chmod` ("you can only set the file's read-only
+   flag with it"), discuss.python.org (CPython: "you can still add and remove
+   files and directories from a 'readonly' directory") e Microsoft Q&A ("it
+   does not prevent writing or deleting in the folder"). O teste
+   `test_setup_logging_survives_readonly_cwd` foi reescrito com **mock
+   determinístico**: `builtins.open` passa a levantar `PermissionError` e
+   `OSError(EROFS)` ao abrir `bot_execution.log` (dois cenários no mesmo
+   teste). Assertions fortalecidas (stdout funciona + nenhum `FileHandler`
+   instalado + nenhum arquivo criado), sem `skip`/`xfail`, sem depender de
+   enforcement de permissões do SO — comprovado pela suíte passar 52/52
+   também rodando como root (chmod ignorado). O fallback do
+   `setup_logging` (stdout-only) já estava correto em produção; o defeito era
+   da simulação do teste, não do código.
+
 ## 11. Como validar manualmente
 
 ```bash

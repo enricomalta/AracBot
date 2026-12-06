@@ -5,13 +5,16 @@ previous setup_logging crashed every worker invocation with PermissionError
 while opening bot_execution.log. The fix: stdout is always a handler, the file
 handler is best-effort.
 """
+import builtins
 import contextlib
+import errno
 import io
 import logging
 import os
 import shutil
 import sys
 import tempfile
+import unittest.mock as mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,9 +22,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from helpers import run_tests  # noqa: E402
 from utils.helpers import setup_logging  # noqa: E402
-
-_IS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
-
 
 @contextlib.contextmanager
 def fresh_logging():
@@ -46,31 +46,49 @@ def fresh_logging():
         root.handlers = [handler for handler in root.handlers if handler in saved]
 
 
-def _make_readonly_dir():
-    path = Path(tempfile.mkdtemp(prefix="aracbot_ro_"))
-    os.chmod(path, 0o555)
-    return path
-
-
 def test_setup_logging_survives_readonly_cwd():
-    if _IS_ROOT:
-        print("SKIP (running as root ignores file permissions)")
-        return
-    ro = _make_readonly_dir()
+    """stdout keeps working when the filesystem denies log-file writes.
+
+    The failure is simulated deterministically at open() instead of
+    os.chmod(dir, 0o555): on Windows, chmod only maps to the DOS read-only
+    flag, which for DIRECTORIES is ignored by the OS — files can still be
+    created inside it (python docs: "you can only set the file's read-only
+    flag"; see docs/ARAC01_BACKEND_STABILIZATION.md section 10). The chmod
+    simulation was therefore Linux-only and produced a false failure on
+    Windows by actually creating the file. PermissionError and
+    OSError(EROFS) are exercised so both deny modes stay covered."""
+    real_open = builtins.open
+    scenarios = [
+        ("PermissionError", lambda path: PermissionError(13, "Permission denied", str(path))),
+        ("EROFS", lambda path: OSError(errno.EROFS, "Read-only file system", str(path))),
+    ]
     old_cwd = os.getcwd()
+    tmp = Path(tempfile.mkdtemp(prefix="aracbot_ro_"))
     try:
-        with fresh_logging():
-            os.chdir(ro)
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):  # setup_logging binds to the live sys.stdout
-                setup_logging(logging.INFO)
-                logging.getLogger("arac01").info("readonly smoke message")
-            assert "readonly smoke message" in buf.getvalue()
-            assert not (ro / "bot_execution.log").exists()
+        for name, raise_in_deny in scenarios:
+            with fresh_logging():
+                os.chdir(tmp)
+                buf = io.StringIO()
+
+                def deny_log_writes(path, *args, **kwargs):
+                    if str(path).endswith("bot_execution.log"):
+                        raise raise_in_deny(path)
+                    return real_open(path, *args, **kwargs)
+
+                with mock.patch("builtins.open", side_effect=deny_log_writes), \
+                     contextlib.redirect_stdout(buf):  # setup_logging binds to the live sys.stdout
+                    setup_logging(logging.INFO)
+                    logging.getLogger("arac01").info(f"readonly smoke message ({name})")
+                assert f"readonly smoke message ({name})" in buf.getvalue(), \
+                    f"stdout must keep logging when open() raises {name}"
+                root = logging.getLogger()
+                assert not [h for h in root.handlers if isinstance(h, logging.FileHandler)], \
+                    f"no FileHandler may be installed when open() raises {name}"
+                assert not (tmp / "bot_execution.log").exists(), \
+                    f"no log file may be created when open() raises {name}"
     finally:
         os.chdir(old_cwd)
-        os.chmod(ro, 0o755)
-        shutil.rmtree(ro, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_setup_logging_uses_file_on_writable_cwd():
