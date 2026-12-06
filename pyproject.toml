@@ -1,7 +1,39 @@
 [project]
 name = "aracbot"
 version = "1.0.0"
-requires-python = ">=3.12"
+# 3.12 is the Vercel runtime (pinned via .python-version). The upper bound
+# keeps uv.lock resolution and the inference environment restricted to the
+# interpreter the models and wheels were validated against.
+requires-python = ">=3.12,<3.13"
+# AUTHORITATIVE dependency source for the Vercel build: since Oct 2025 Vercel
+# installs Python dependencies with uv and a pyproject.toml takes precedence
+# over requirements.txt (vercel/vercel#14041: a pyproject.toml without
+# dependencies installs NOTHING and the function crashes at import time —
+# exactly the ARAC-01.3 production failure). This list must stay in sync with
+# requirements.txt (the pip source for local machines, which additionally
+# carries matplotlib/seaborn for the report CLI); tests/test_deploy_readiness.py
+# fails when the two drift apart.
+dependencies = [
+    "pandas>=1.5.0",
+    "numpy>=1.21.0",
+    "requests>=2.28.0",
+    "scikit-learn>=1.2.0",
+    # matplotlib/seaborn are intentionally NOT here: nothing in the serverless
+    # import chain imports them (they serve the local `--mode report` CLI) and
+    # their dependency cluster (~110 MB incl. fontTools/Pillow) would push the
+    # function bundle towards the 500 MB uncompressed limit. They stay in
+    # requirements.txt for local runs; tests/test_deploy_readiness.py enforces
+    # exactly this divergence.
+    "TA-Lib>=0.4.24",
+    "joblib>=1.2.0",
+    "scipy>=1.9.0",
+    "python-dotenv>=0.19.0",
+    "feedparser>=6.0.10",
+    "fastapi>=0.117.0",
+    "pydantic>=2.0.0",
+    "psycopg[binary]>=3.2.0",
+    "sentry-sdk[fastapi]>=2.19.2,<3.0.0",
+]
 
 [tool.vercel]
 entrypoint = "api.server:app"

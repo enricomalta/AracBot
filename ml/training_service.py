@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -13,8 +14,10 @@ from pathlib import Path
 from typing import Any
 
 import joblib
+import numpy as np
 import pandas as pd
 import requests
+import sklearn
 
 from config.settings import settings
 from data.api_client import APIClient
@@ -199,6 +202,15 @@ class TrainingService:
             "model_sha256": self._sha256(model_path),
             "scaler_sha256": self._sha256(scaler_path),
             "backup_path": backup_path,
+            # Persisted inside the training-run metadata (ARAC-01.3): lets the
+            # inference environment be compared against the training one — a
+            # sklearn/numpy drift otherwise degrades predictions silently.
+            "library_versions": {
+                "python": platform.python_version(),
+                "sklearn": sklearn.__version__,
+                "numpy": np.__version__,
+                "pandas": pd.__version__,
+            },
         }
 
         try:

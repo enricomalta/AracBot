@@ -27,6 +27,7 @@ Observação: rode sempre a partir da raiz do repositório (os artefatos de ML
 | Módulo | O que trava |
 |---|---|
 | `test_endpoint_security.py` | Os 14 testes de endpoints da rodada de validação original (preservados 1:1) + validação de `DATABASE_URL` e alias do DatabaseManager. **Precisa ser o primeiro módulo** (define env antes de `config.settings` ser importado/cached). |
+| `test_deploy_readiness.py` | Prontidão de deploy (ARAC-01.3): dependências declaradas no pyproject.toml (fonte do build Vercel), paridade dirigida com requirements.txt (divergência local-only: matplotlib/seaborn), imports da cadeia serverless declarados, dev-deps fora dos manifests, sentry <3, runtime 3.12 fixado, vercel.json coerente e artefatos ML carregáveis. |
 | `test_historical_window.py` | Mapeamento e política de janela: mínimo estrutural de cada detector (positivo e negativo), warm-up do FeatureEngineer e constantes de política. Inclui tripwire do bug conhecido do `detect_head_shoulders`. |
 | `test_logging_serverless.py` | `setup_logging` em cwd somente leitura (Vercel), cwd gravável (arquivo local) e override por `LOG_FILE`. |
 | `test_market_data_collector.py` | `mark_price` do funding rate (campo real da API), INSERT em `funding_rates`, degradação silenciosa em erro de DB. |
@@ -46,6 +47,10 @@ Observação: rode sempre a partir da raiz do repositório (os artefatos de ML
 
 ## Convenções
 
+- **Manifests de dependência**: a Vercel instala de `pyproject.toml` (uv) e o
+  `requirements.txt` é a fonte local. `test_deploy_readiness.py` garante que
+  pyproject ⊆ requirements com divergência exata `{matplotlib, seaborn}`
+  (report CLI local) — qualquer drift desses arquivos quebra a suíte.
 - Nenhum teste altera arquivos fora de `tempfile`/cwd temporário; o log local
   `bot_execution.log` criado por testes de logging é gitignored.
 - `test_endpoint_security.py` muta `os.environ` no topo do módulo antes de

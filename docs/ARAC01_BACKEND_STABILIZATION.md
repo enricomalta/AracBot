@@ -242,7 +242,103 @@ Validação dupla executada: suíte 52/52 com sentry-sdk 3.0.2 **e** com 2.19.2.
    `setup_logging` (stdout-only) já estava correto em produção; o defeito era
    da simulação do teste, não do código.
 
-## 11. Como validar manualmente
+Validação dupla executada: suíte 52/52 com sentry-sdk 3.0.2 **e** com 2.19.2.
+
+## 11. ARAC-01.3 — Deploy Python na Vercel: dependências e inicialização
+
+### Causa raiz do `ModuleNotFoundError: No module named 'sentry_sdk'`
+
+Desde outubro/2025 a Vercel instala dependências Python com **uv** e, quando o
+projeto tem `pyproject.toml`, **ele tem precedência sobre `requirements.txt`**
+(vercel/vercel#14041). Nosso `pyproject.toml` tinha tabela `[project]` **sem
+`dependencies`**, então o build de produção **não instalou pacote algum**; a
+primeira importação de terceiros de `api/server.py` é `import sentry_sdk`
+(linha 4) → crash em toda invocação.
+
+Evidências:
+- Reprodução local 1:1 (venv sem dependências): crash idêntico ao log da Vercel.
+- Documentação: changelog da Vercel (uv default) e docs/functions/runtimes/python.
+- Casos de terceiros com a mesma assinatura ("requirements.txt ignored when
+  pyproject.toml exists").
+
+O build real da Vercel (`vercel build`) não pôde ser executado no sandbox —
+exige projeto vinculado/credenciais (`vercel pull`). A confirmação definitiva
+acontecerá no próximo deploy do usuário.
+
+### Correções
+
+1. `pyproject.toml`: `[project.dependencies]` declarado — agora **fonte
+   autoritativa do build Vercel** (13 deps de inferência). matplotlib/seaborn
+   ficam de fora de propósito: nada da cadeia serverless os importa (só o CLI
+   local `--mode report`) e o cluster deles custa ~110 MB do limite de 500 MB.
+2. `requirements.txt`: fonte pip para máquinas locais — mantém
+   matplotlib/seaborn; sentry-sdk preso em `>=2.19.2,<3.0.0` (a 3.x removeu o
+   extra `[fastapi]`). Divergência documentada e travada por teste.
+3. `.python-version`: `3.12` (runtime fixado; `requires-python` `>=3.12,<3.13`).
+4. `vercel.json`: `excludeFiles` para `tests/**, docs/**, scripts/**,
+   models/**, bitcoin_patterns.db` — nada disso é importado em runtime.
+5. `ml/validator.py`: `load_models` registra python/sklearn/numpy/pandas no
+   log; `ml/training_service.py`: treino grava `library_versions` nos
+   metadados — compatibilidade treino×inferência auditável.
+6. `pydantic>=2.0.0` declarado explicitamente (import direto em api/server.py).
+7. Novo módulo `tests/test_deploy_readiness.py` (12 testes): deps declaradas no
+   pyproject (a regressão exata deste bug), paridade dirigida
+   requirements ⊇ pyproject com divergência local-only exata, todo import da
+   cadeia serverless declarado nos dois manifests, dev-deps fora dos manifests,
+   sentry <3 com extra, runtime 3.12 fixado, vercel.json coerente, artefatos ML
+   carregáveis e nenhum import de deps local-only na cadeia serverless.
+
+### Números medidos (ambiente limpo, instalação do zero)
+
+| Métrica | Valor | Referência Vercel |
+|---|---|---|
+| site-packages de produção (sem matplotlib/seaborn/pip/setuptools) | **436 MB** | limite 500 MB ✓ (com modelos/app ≈ 445 MB) |
+| Import completo `api.server` + tracker | **1,4 s** | cold start ok |
+| RSS pico após imports (bundle ML incluído) | **192 MB** | memória default ✓ |
+| Bundle local completo (com matplotlib, p/ referência) | 580 MB | excederia o limite — por isso a separação |
+
+Fallback documentado caso o limite aperte: Large Functions beta (5 GB, Fluid).
+
+### Por que o cron-job.org retornou HTTP 200 sem registros
+
+Com o módulo quebrado, **toda** invocação falha no import e a Vercel responde
+5xx — um 200 não veio dessa função. Explicações possíveis: (a) job configurado
+com **GET** em `/api/cron` — o health check responde `200 {"ok": true}` por
+design e **não enfileira nada** (enqueue só em POST com bearer); (b) o painel
+do cron-job.org exibindo o status do agendamento, não o HTTP real; (c) a
+requisição atingiu outro deployment/projeto. Runbook abaixo fecha a brecha.
+Falha real nunca deve virar "sucesso": POST sem enqueue válido → 500/401
+(falha no painel, com retry); worker com erro → `analysis_runs.status='failed'`
++ 5xx (QStash retry).
+
+### Runbook de validação em produção (a executar pelo usuário)
+
+1. `git pull` na main e **redeploy**; conferir no build log as dependências
+   instaladas (uv).
+2. `GET /api/cron` → `200 {"ok": true}`.
+3. cron-job.org: **POST** em `/api/cron` com header `Authorization: Bearer
+   <CRON_TRIGGER_SECRET>` → esperado **202** `{"accepted": true, ...}`.
+4. Function Logs: sem `ModuleNotFoundError`; linha `ML models loaded:
+   ['continuation', 'reversal'] | python 3.12.x | sklearn ...` presente.
+5. Supabase: linha nova em `analysis_runs` (`status='completed'`) por ciclo;
+   QStash entregando em `/api/worker`.
+6. Sentry (se DSN): eventos em caso de erro.
+7. `InconsistentVersionWarning` nos logs → re-treinar com as versões de
+   `model_training_runs.metrics.library_versions` ou alinhar versões locais.
+
+### Limitações desta etapa
+
+- `vercel build`/deploy reais não executados no sandbox (exigem credenciais) —
+  validação final de produção é do usuário via runbook.
+- Runtime 3.12 não executável no sandbox (só 3.11; assets do
+  python-build-standalone fora da allowlist de rede): validado por wheels
+  cp312 (TA-Lib verificado por download; numpy/pandas/scipy/sklearn publicam
+  cp312) + suíte 64/64 em 3.11 (sandbox) e 3.13 (máquina do usuário).
+- `uv.lock` não gerado no sandbox (exige 3.12): builds resolvem fresh a partir
+  do pyproject; para determinismo total, gerar localmente (`uv lock`) e
+  commitar — os testes de paridade já garantem coerência entre manifests.
+
+## 12. Como validar manualmente
 
 ```bash
 # 1. Suíte completa (52 testes, sem rede, sem banco real)
