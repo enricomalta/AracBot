@@ -23,6 +23,20 @@ init_sentry()
 app = FastAPI(docs_url=None, redoc_url=None)
 
 
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Keep the whole /api surface JSON-only.
+
+    Without this, unhandled exceptions (e.g. QStash/Supabase connection
+    failures) escape as Starlette's plain-text 'Internal Server Error' — a
+    non-JSON response the scheduler cannot parse and that looks exactly like
+    the HTML-masking class of failures fixed in ARAC-01.4.
+    """
+    sentry_sdk.capture_exception(exc)
+    detail = str(exc).strip()[:300] or type(exc).__name__
+    return JSONResponse(status_code=500, content={"error": "internal_error", "detail": detail})
+
+
 class ApprovalRequest(BaseModel):
     suggestion_id: int = Field(gt=0)
 

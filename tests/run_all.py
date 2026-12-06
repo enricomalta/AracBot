@@ -13,7 +13,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 
 MODULES = [
-    "test_endpoint_security.py",      # keep first: pins env before settings caching
+    "test_api_http_contract.py",      # ARAC-01.4: JSON-only API contract (pins env early)
+    "test_endpoint_security.py",      # pins env before settings caching (own subprocess)
     "test_deploy_readiness.py",       # ARAC-01.3: manifests/models/Vercel config
     "test_historical_window.py",
     "test_logging_serverless.py",

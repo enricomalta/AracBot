@@ -30,9 +30,14 @@ os.environ.update({
 from fastapi.testclient import TestClient  # noqa: E402
 
 import api.server  # noqa: E402
+from config.settings import settings  # noqa: E402
+
 from helpers import make_qstash_signature, run_tests  # noqa: E402
 
-SUB = "https://aracbot-test.example.com/api/worker"
+# Derived from the CACHED settings so the forged signatures always match what
+# verify_qstash checks — robust to pytest sharing one process between modules
+# (config.settings caches whatever PUBLIC_BASE_URL the first module pinned).
+SUB = f"{settings.PUBLIC_BASE_URL}/api/worker"
 BODY = b'{"source":"cron-job.org"}'
 
 
