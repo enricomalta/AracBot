@@ -1,0 +1,53 @@
+# Suíte de regressão ARAC-01
+
+52 testes que travam o comportamento do back-end serverless: segurança dos 4
+endpoints, política de janela histórica, logging em filesystem somente leitura,
+qualidade de dados do coletor e o ciclo `run_serverless_cycle` com serviços
+simulados (Binance, Supabase, QStash, sentimento, webhook).
+
+## Como executar
+
+```bash
+# 1) Runtime + dependências de teste
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+
+# 2) Rodar tudo (runner puro, um subprocess por módulo — isola o cache de env)
+python tests/run_all.py
+
+# 2b) Alternativa com pytest
+python -m pytest tests/ -v
+```
+
+Observação: rode sempre a partir da raiz do repositório (os artefatos de ML
+`ml_models.pkl`/`ml_scalers.pkl` são carregados por caminho relativo).
+
+## Módulos
+
+| Módulo | O que trava |
+|---|---|
+| `test_endpoint_security.py` | Os 14 testes de endpoints da rodada de validação original (preservados 1:1) + validação de `DATABASE_URL` e alias do DatabaseManager. **Precisa ser o primeiro módulo** (define env antes de `config.settings` ser importado/cached). |
+| `test_historical_window.py` | Mapeamento e política de janela: mínimo estrutural de cada detector (positivo e negativo), warm-up do FeatureEngineer e constantes de política. Inclui tripwire do bug conhecido do `detect_head_shoulders`. |
+| `test_logging_serverless.py` | `setup_logging` em cwd somente leitura (Vercel), cwd gravável (arquivo local) e override por `LOG_FILE`. |
+| `test_market_data_collector.py` | `mark_price` do funding rate (campo real da API), INSERT em `funding_rates`, degradação silenciosa em erro de DB. |
+| `test_serverless_cycle.py` | Ciclo completo com serviços simulados: sugestão para sinal fresco, sinal antigo virando apenas telemetria, falhas (sem vela atual, histórico insuficiente, DB fora), degradação (coletor/sentimento fora), dedupe estável entre ciclos, fluxo de saída com release em falha e worker marcando run como `failed`. |
+
+## Arquitetura dos testes
+
+- **Sem dependência de framework**: cada módulo tem funções `test_*` com zero
+  argumentos e um runner `__main__` (`helpers.run_tests`), então
+  `python tests/<módulo>.py` também funciona isoladamente.
+- **Zero rede e zero banco real**: Binance, Supabase, QStash e sentimento são
+  stubs; as credenciais usadas são valores de teste inúteis (`test-cron-secret`,
+  `test-current-key`). Nenhuma ordem real é colocada na Binance.
+- **Fixtures determinísticas** (`pattern_fixtures.py`): OHLCV sintético
+  calibrado para disparar cada detector em um índice conhecido. Os negativos
+  (comprimentos truncados) provam os mínimos estruturais.
+
+## Convenções
+
+- Nenhum teste altera arquivos fora de `tempfile`/cwd temporário; o log local
+  `bot_execution.log` criado por testes de logging é gitignored.
+- `test_endpoint_security.py` muta `os.environ` no topo do módulo antes de
+  importar `api.server`; ao adicionar módulos novos, mantenha este como o
+  primeiro em ordem alfabética (ou use `run_all.py`, que isola por processo).

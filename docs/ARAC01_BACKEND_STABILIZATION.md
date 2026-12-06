@@ -1,0 +1,227 @@
+# ARAC-01 — Estabilização do back-end
+
+Status: implementado · Suíte: 52 testes (`python tests/run_all.py`) · Branch: `arena/98f18e81-aracbot`
+
+## 1. Problema central: `historical.tail(24)`
+
+`run_serverless_cycle` analisava `historical.tail(24)` com os detectores de
+padrões. O maior requisito de janela dos detectores é 40 velas
+(`detect_head_shoulders(window=40)`), portanto **nenhum sinal poderia jamais ser
+emitido**: o ciclo rodava, gravava preço, criava previsão — mas o funil
+`collected_signals → trade_suggestions → /api/approve-purchase → positions`
+ficava estruturalmente vazio. Não se trata de "24 → 130" por tentativa e erro:
+a política abaixo deriva dos requisitos reais de cada detector.
+
+## 2. Mapeamento individual dos detectores (medido no código)
+
+### 2.1 ContinuationPatterns.detect_triangles(window=20)
+- Loop: `range(20, len-3)` → um sinal no índice `i` exige `i ≥ 20` e `i ≤ len-4`.
+- **Convergência**: `prev_range` compara o range atual `[i-20, i)` com o range
+  anterior `[i-40, i-20)`. Para `i < 40` o código faz fallback
+  `prev_range = recent_range` → `convergence_ratio = 1.0` → `continue`.
+  **Um triângulo só pode disparar com `i ≥ 40`.**
+- Breakout: `next_price = close[i+1]` (vela de confirmação) → existe pois `i ≤ len-4`.
+- **Mínimo estrutural: 44 velas** (i=40 acessível com len-3 > 40).
+
+### 2.2 ContinuationPatterns.detect_flags_pennants(window=15)
+- Loop: `range(15, len-5)` → `i ≤ len-6`.
+- `_check_prior_move`: `start_idx = i - 30`; `i < 30` ⇒ movimento anterior
+  impossível ⇒ sem sinal.
+- **Mínimo estrutural: 36 velas** (i=30 com len-5 > 30).
+
+### 2.3 ReversalPatterns.detect_double_tops_bottoms(window=25)
+- Loop: `range(25, len-5)` → `i ≤ len-6`.
+- RSI: `talib.RSI(close[max(0, i-39):i])`. A validação de divergência só é
+  completa quando o pico/vale referenciado está em posição ≥ 14 do slice
+  (warm-up do RSI). Padrões que terminam perto de `i` (caso das detecções
+  relevantes) satisfazem isso para todo `i ≥ 25`.
+- Ressalva conhecida (pré-existente, fora do escopo): para `i < 39` com
+  pico/vale no início da janela de 25, `rsi1`/`rsi2` podem ser NaN; as
+  comparações com NaN são `False` e o detector aceita com confiança 0.75 sem
+  divergência. Essas posições são antigas (lag ≥ 33) e, com a política de
+  frescor, **nunca se tornam sugerências** — apenas telemetria.
+- **Mínimo estrutural: 31 velas** (loop vazio abaixo disso).
+
+### 2.4 ReversalPatterns.detect_head_shoulders(window=40)
+- Loop: `range(40, len-10)` → `i ≤ len-11`; segmento de 40 velas por `i`.
+- **Mínimo estrutural: 51 velas.**
+- **Bug pré-existente descoberto (tripwire no teste)**: `_find_peaks` retorna
+  picos ordenados por valor (DESC), mas `_validate_head_shoulders` faz
+  `left_shoulder, head, right_shoulder = peaks` esperando ordem cronológica.
+  Como `peaks[0]` é o pico mais alto, a condição
+  `head > left_shoulder * 1.01` é **insatisfatível**: o detector não emite
+  sinal para nenhuma entrada (comprovado em 2.000 random walks de 80 velas:
+  0 sinais). Corrigir isso é lógica quantitativa — fora do escopo ARAC-01
+  conforme restrição. A política de janela mantém 72 ≥ 51 para que o detector
+  rode integralmente quando o bug for corrigido em etapa futura.
+
+### 2.5 ElliottWavePatterns
+- `detect()` retorna `[]` (desabilitado por design, win rate 42%).
+
+### 2.6 FeatureEngineer.create_technical_features (features do ciclo)
+- Warm-ups: RSI(14/21) 14/21, MACD(12,26,9) **33** (linha sinal), BBANDS(20) 19,
+  ATR(14) 14, ADX(14) 27, médias/volatilidade ≤ 20.
+- `dropna()` remove todas as linhas com qualquer indicador NaN ⇒ a última vela
+  só produz features com **34 velas** (fronteira medida: 33 → 0 linhas,
+  34 → 1 linha). Abaixo disso o ciclo ainda funciona (`if not feature_df.empty`)
+  mas não gera previsão.
+
+### 2.7 Tabela-resumo
+
+| Componente | Mínimo (velas 1h) | Restrição vinculante |
+|---|---|---|
+| Features ML (última linha) | 34 | warm-up MACD(12,26,9) = 33 |
+| double tops/bottoms | 31 | loop `range(25, len-5)` |
+| flags/pennants | 36 | movimento prévio 30 + loop |
+| triangles | 44 | caminho prev-range exige i ≥ 40 + vela de breakout i+1 |
+| head & shoulders | 51 | janela 40 + loop `range(40, len-10)` |
+
+## 3. Política adotada (não arbitrária)
+
+```
+ANALYSIS_WINDOW_CANDLES   = 72   (1h) — máx(51) + ~40% de folga; 3 dias de contexto
+SIGNAL_FRESHNESS_CANDLES  = 6          — maior lag "comprável" (5) + 1 de tolerância
+```
+
+- **72**: cobre o maior mínimo (51) com folga para qualquer pequena escassez de
+  dados; cabe no fetch `limit=100` da Binance; dá contexto multi-dia para
+  picos/vales. O guard do worker passa a exigir exatamente esse mínimo
+  (fail-loud, QStash faz retry).
+- **Frescor**: um sinal só se torna *sugestão* se a vela do padrão está a até 6
+  velas da mais recente. Lags medidos dos detectores na posição mais recente
+  possível: triangle 3, double_bottom 5, flags 5 ('continuation' — não
+  comprável), head_shoulders 10 ('sell' — não comprável pelo ciclo). Portanto 6
+  não silencia nenhum detector comprável.
+- **Contexto × oportunidade (requisito 4)**:
+  - *Todo* sinal detectado na janela continua indo para `collected_signals`
+    (telemetria/contexto), agora com o **timestamp e preço da vela do padrão**
+    (antes: timestamp do ciclo e preço atual — um padrão de 30h atrás era
+    registrado como se tivesse sido detectado "agora").
+  - O snapshot `market_data` passa a recortar as 10 velas **ao redor do padrão**,
+    não as 10 finais da janela.
+  - `dedupe_key` passa a usar a vela do sinal
+    (`SYMBOL:pattern:buy:<ts da vela>`) em vez da vela mais recente. O mesmo
+    padrão, enquanto permanecer dentro da política de frescor nos ciclos
+    seguintes, produz a **mesma chave** → `ON CONFLICT DO NOTHING` no Supabase
+    impede sugestões duplicadas. Antes, cada ciclo gerava uma chave nova para o
+    mesmo padrão histórico.
+  - O guard de frescor fica **no ponto de ação** (criação de sugestão), não na
+    telemetria — exatamente "contexto sim, oportunidade não".
+
+## 4. Logging serverless (requisito 1)
+
+- `utils/helpers.py`: `setup_logging` tentava abrir `bot_execution.log` no cwd.
+  No Vercel (`/var/task` somente leitura) isso derrubava **toda invocação** do
+  worker com `PermissionError` antes de qualquer operação (reproduzido).
+- Agora: stdout é sempre handler (capturado pelos logs da Vercel); o arquivo é
+  best-effort — se `LOG_FILE` (env opcional) ou `cwd/bot_execution.log` não
+  puderem ser abertos, cai para stdout-only com mensagem informativa. Comportamento
+  local preservado (arquivo continua sendo criado em cwd gravável).
+
+## 5. Qualidade de dados do coletor (requisito 5/6)
+
+- `fetch_funding_rate` gravava `fundingRate` (ex.: `0.00006574`) no campo
+  `mark_price`. Verificado ao vivo em `/fapi/v1/fundingRate` (resposta real):
+  o endpoint retorna `markPrice` separado (ex.: `42254.10`). Corrigido para
+  usar o campo da API (fallback `None`) e o INSERT em `funding_rates` passou a
+  persistir `mark_price`.
+- `_save_to_db` captura exceções (erro de DB do coletor degrada para log —
+  nunca derruba o ciclo). Comportamento travado por teste.
+- Correção de registro da análise anterior: os nomes de tabela em `_save_to_db`
+  **estão corretos** (`funding_rates`, `market_dominance`, `macro_correlations`);
+  a suspeita de mismatch estava errada e foi descartada.
+
+## 6. Nunca sucesso em ciclo falho (requisito 6)
+
+- Falhas duras (Binance sem vela 1m, histórico < 72, erro de persistência)
+  propagam como `RuntimeError`; o worker marca `analysis_runs.status='failed'`
+  com o erro e re-lança → 502/500 para o QStash → retry (Upstash-Retries: 3).
+  Testado de ponta a ponta com assinatura QStash válida forjada.
+- Coletor e sentimento degradam (log + defaults), por design — travado por teste
+  que o ciclo completa nessas condições com `oi_ratio=1.0`/`funding=0`.
+- Limitação documentada: `PredictionTracker.create_prediction` retorna `-1` em
+  erro (log only) — o sumário do run registra `prediction_id=-1`, auditável;
+  semântica mantida para não alterar contrato além do escopo.
+
+## 7. Deploy serverless (requisito 7)
+
+- **Limites**: confirmado na documentação oficial — funções Python têm **500 MB
+  descomprimidos** (padrão) e **até 5 GB na beta Large Functions/Fluid Compute**
+  (novos projetos já elegíveis). As dependências instaladas somam ≈ 311 MB ⇒
+  **não é bloqueador**; nenhuma dependência foi removida.
+  Fontes: vercel.com/changelog/python-vercel-functions-bundle-size-limit-increased-to-500mb;
+  vercel.com/i/serverless-python; vercel.com/i/what-is-fastapi.
+- **Runtime**: Python 3.12 é o padrão da Vercel (3.13/3.14 disponíveis);
+  `pyproject.toml` exige ≥ 3.12 ✓. Wheel `ta_lib-0.8.4-cp312-manylinux`
+  confirmada por download (`pip download --python-version 3.12`), então TA-Lib
+  instala sem C library no runtime alvo.
+- **vercel.json**: `maxDuration: 300` compatível (Fluid: 300s Hobby / 800s Pro);
+  `includeFiles` dos .pkl ok; `.vercelignore` exclui apenas `models/versions/`.
+- **Variáveis novas documentadas** em `.env.example`:
+  `ANALYSIS_WINDOW_CANDLES`, `SIGNAL_FRESHNESS_CANDLES`, `LOG_FILE`.
+- Sem `crons` no vercel.json — o agendamento é cron-job.org → `POST /api/cron`
+  com bearer (design intencional; mantido).
+
+## 8. Arquivos alterados
+
+| Arquivo | Mudança |
+|---|---|
+| `utils/helpers.py` | `setup_logging` à prova de FS read-only (+ `_resolve_log_file`, override `LOG_FILE`) |
+| `config/settings.py` | `ANALYSIS_WINDOW_CANDLES=72`, `SIGNAL_FRESHNESS_CANDLES=6` (documentados) |
+| `main.py` | guard de histórico ≥ 72; janela `tail(72)`; guarda de frescor no ponto de sugestão; telemetria com ts/preço/contexto da vela do sinal; `dedupe_key` pela vela do sinal |
+| `data/market_data_collector.py` | `mark_price` usa `markPrice` da API; INSERT persiste `mark_price` |
+| `.env.example` | 3 variáveis novas documentadas |
+| `tests/` (novo) | 52 testes em 5 módulos + fixtures determinísticas + runner (`run_all.py`) + README |
+| `requirements-dev.txt` (novo) | pytest + httpx (somente dev) |
+| `docs/ARAC01_BACKEND_STABILIZATION.md` (novo) | este documento |
+
+**Front-end intocado** (0 arquivos de UI alterados — ver `git status`).
+
+## 9. Limitações e pendências (para etapas futuras — não executar sem aprovação)
+
+1. **`detect_head_shoulders` é código morto** (bug de ordenação de picos;
+   tripwire `test_head_shoulders_validator_known_bug_pinned`). Correção = etapa
+   de estratégia, requer aprovação.
+2. **`double_bottom` não gera sugestão mesmo fresco**: ausente de
+   `RiskManager.pattern_performance` → sizing 0. Regra de risco congelada no
+   escopo ARAC-01 (testado e documentado).
+3. **`flag_pennant` emite `'continuation'`** e o ciclo só age em `'buy'` —
+   conversão existe só no backtester. Decisão de estratégia futura.
+4. `PredictionTracker` usa conexões fora de context manager (leak em exceção) e
+   retorna `-1` em erro de inserção.
+5. Coletor: `liquidations`, `exchange_flow`, OI-histórico, dominância, IV e
+   macro continuam stubs → tabelas correspondentes permanecem vazias (dados
+   "—" na UI de Market).
+6. Conexões do `DatabaseManager` não usam pool (uma conexão por método) —
+   adequado ao volume atual, revisável com Fluid Compute.
+7. Validação ao vivo com Supabase/Binance reais continua pendente de credenciais
+   (executar `python tests/run_all.py` + um ciclo de staging quando disponível).
+
+## 10. Como validar manualmente
+
+```bash
+# 1. Suíte completa (52 testes, sem rede, sem banco real)
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+python tests/run_all.py          # esperado: ALL ARAC-01 REGRESSION MODULES PASSED
+
+# 2. Logging em FS somente leitura (reproduz o bug original corrigido)
+mkdir /tmp/ro && chmod 555 /tmp/ro && cd /tmp/ro
+python -c "import sys; sys.path.insert(0,'<repo>'); import logging; \
+from utils.helpers import setup_logging; setup_logging(logging.INFO); \
+logging.getLogger('x').info('ok')"   # esperado: sem PermissionError, mensagem no stdout
+
+# 3. Smoke do servidor FastAPI sem env (deve subir e responder)
+python -c "from api.server import app; import uvicorn; uvicorn.run(app, host='0.0.0.0', port=8000)" &
+curl -s localhost:8000/api/cron    # esperado: {"ok":true}
+
+# 4. Revisão do diff
+git diff main.py config/settings.py utils/helpers.py data/market_data_collector.py .env.example
+```
+
+Em staging (com env reais configuradas na Vercel): disparar
+`POST /api/cron` com o bearer de `CRON_TRIGGER_SECRET` e conferir no Supabase
+que `analysis_runs` recebe um run `completed`, que `collected_signals` passa a
+ter registros com timestamps de velas (1h) e que — quando um triângulo com
+breakout confirmado ocorrer — `trade_suggestions` recebe uma linha cujo
+`dedupe_key` contém o timestamp da vela do padrão.

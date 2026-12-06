@@ -69,6 +69,21 @@ class Settings:
     # Monitoring
     CHECK_INTERVAL = 60  # segundos
     DEFAULT_DURATION_HOURS = 24
+
+    # Historical window (1h candles) supplied to the pattern detectors and used
+    # as analysis context. Policy minimums measured per detector (see
+    # docs/ARAC01_BACKEND_STABILIZATION.md): head_shoulders 51, triangles 44,
+    # flags 36, double top/bottom 31, MACD-based features 34. 72 candles
+    # (3 days) covers the largest minimum (51) with ~40% headroom and fits the
+    # 100-candle Binance fetch.
+    ANALYSIS_WINDOW_CANDLES = int(os.getenv('ANALYSIS_WINDOW_CANDLES', '72'))
+    # A detected pattern may only become a trade suggestion if its candle is at
+    # most this many candles older than the newest candle of the window.
+    # Buy-capable detectors emit their freshest signal at lag <= 5
+    # (double_bottom/triangle); 6 adds one candle of tolerance. Older signals
+    # are persisted as telemetry context but never turn into opportunities.
+    SIGNAL_FRESHNESS_CANDLES = int(os.getenv('SIGNAL_FRESHNESS_CANDLES', '6'))
+
     
     # ML Settings
     ML_MODEL_PATH = "ml_models.pkl"
