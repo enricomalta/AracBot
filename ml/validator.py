@@ -193,7 +193,19 @@ class PatternMLValidator:
         try:
             self.models = joblib.load(settings.ML_MODEL_PATH)
             self.scalers = joblib.load(settings.ML_SCALER_PATH)
-            logger.info("ML models loaded successfully")
+            import platform
+
+            import sklearn
+
+            # Makes train/inference environment drift visible in production
+            # logs (ARAC-01.3): compare against the versions recorded in
+            # model_training_runs.metrics.library_versions at training time.
+            # sklearn raises InconsistentVersionWarning on mismatch.
+            logger.info(
+                "ML models loaded: %s | python %s | sklearn %s | numpy %s | pandas %s",
+                sorted(self.models), platform.python_version(),
+                sklearn.__version__, np.__version__, pd.__version__,
+            )
             return True
         except Exception as e:
             logger.warning(f"Could not load ML models: {e}")

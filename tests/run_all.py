@@ -14,6 +14,7 @@ ROOT = HERE.parent
 
 MODULES = [
     "test_endpoint_security.py",      # keep first: pins env before settings caching
+    "test_deploy_readiness.py",       # ARAC-01.3: manifests/models/Vercel config
     "test_historical_window.py",
     "test_logging_serverless.py",
     "test_market_data_collector.py",

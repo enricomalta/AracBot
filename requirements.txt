@@ -1,3 +1,7 @@
+# Local/pip dependency source (Windows dev machine, VPS, one-off scripts).
+# The Vercel build installs from pyproject.toml (with uv.lock) INSTEAD of this
+# file — keep both lists identical; tests/test_deploy_readiness.py fails on
+# drift. Sentry stays <3.0.0: the [fastapi] extra no longer exists in 3.x.
 pandas>=1.5.0
 numpy>=1.21.0
 requests>=2.28.0
@@ -11,4 +15,5 @@ python-dotenv>=0.19.0
 feedparser>=6.0.10
 fastapi>=0.117.0
 psycopg[binary]>=3.2.0
-sentry-sdk[fastapi]>=2.0.0
+sentry-sdk[fastapi]>=2.19.2,<3.0.0
+pydantic>=2.0.0  # direct import in api/server.py (was transitive-only)

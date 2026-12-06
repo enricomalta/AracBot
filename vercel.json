@@ -3,7 +3,8 @@
   "functions": {
     "api/server.py": {
       "maxDuration": 300,
-      "includeFiles": "{ml_models.pkl,ml_scalers.pkl}"
+      "includeFiles": "{ml_models.pkl,ml_scalers.pkl}",
+      "excludeFiles": "{tests/**,docs/**,scripts/**,models/**,bitcoin_patterns.db}"
     }
   }
 }
