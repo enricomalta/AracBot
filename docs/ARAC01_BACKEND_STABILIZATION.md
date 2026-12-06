@@ -384,7 +384,66 @@ Falha real nunca deve virar "sucesso": POST sem enqueue válido → 500/401
 - **ARAC-01 permanece formalmente aberta até a execução ponta a ponta em
   produção** (202 do cron → QStash → worker com ML → `analysis_runs` completed).
 
-## 14. Como validar manualmente
+## 15. ARAC-01.5 — Publicação rejeitada pelo QStash (HTTP 400)
+
+### Causa raiz (comprovada antes da correção)
+
+Com o roteamento corrigido (01.4), o cron chegou ao FastAPI e o
+`enqueue_hourly_cycle` finalmente tentou publicar no QStash — e recebeu **400
+Bad Request** em
+`https://qstash-us-east-1.upstash.io/v2/publish/https%3A%2F%2Farac-bot.vercel.app%2Fapi%2Fworker`.
+
+Duas causas, ambas reproduzidas localmente:
+
+1. **Codificação do destination**: o código enviava
+   `quote(worker_url, safe='')` → path `https%3A%2F%2F...`. O SDK oficial da
+   Upstash (upstash/qstash-py, `qstash/http.py:destination_path`) envia o
+   destination **cru** no path — `/v2/publish/https://host/...` — e a doc define
+   destination como "a valid URL ... prefixed with a valid protocol
+   (http:// or https://)". O segmento percent-encoded não casa com o protocolo
+   → rejeição 400. Reproduzido com servidor local capturando a request line:
+   `POST /v2/publish/https%3A%2F%2Farac-bot.vercel.app%2Fapi%2Fworker HTTP/1.1`
+   (exatamente a URL do erro de produção).
+2. **Corpo do erro descartado**: `raise_for_status()` sem ler a resposta esconde
+   o `{"error": "<string>"}` do QStash — o log de produção só mostrava
+   "400 Client Error: Bad Request", sem o motivo.
+
+Cabeçalhos auditados contra a doc oficial: `Authorization: Bearer`,
+`Content-Type: application/json`, `Upstash-Deduplication-Id`,
+`Upstash-Retries: 3` (idem default), `Upstash-Timeout: 300s` (formato
+`<value><unit>`) — **todos válidos**. Host regional
+(`qstash-us-east-1.upstash.io`) é legítimo (a própria doc exemplifica
+`qstash-eu-central-1`); o problema não era o host nem as credenciais.
+
+### Correções (`api/common.py`)
+
+- Destination **cru** no path (idêntico ao SDK oficial) + validação prévia de
+  `PUBLIC_BASE_URL` como origem http(s) limpa (erro claro, não 400 do QStash).
+- Falha não-2xx → `RuntimeError` com status e **corpo do QStash sanitizado**
+  (token é scrubbed; corpo limitado a 500 chars) — o motivo real aparece no log
+  de produção.
+- **202 só após publish aceito**: resposta 2xx sem `messageId` → `RuntimeError`
+  (nunca sucesso mascarado); resposta com `messageId` → propaga ao endpoint.
+- `.env.example`: nota de que hosts regionais são suportados.
+
+### Testes (`tests/test_qstash_publish.py`, 8 novos; FakeQStash local em
+`tests/fake_qstash.py`)
+
+Regressão da causa raiz (request line com destination **cru**), cabeçalhos
+documentados, dedupe id horário estável, corpo do 400/401 surfaced **sem vazar
+token**, 2xx sem `messageId` rejeitado, `deduplicated` tratado, origem suja
+rejeitada. Suíte: **80 testes** (72 preservados + 8), runner puro e pytest.
+
+### Limitações
+
+- O sandbox não alcança a API real do QStash (POST) nem há credenciais de
+  teste — a validação definitiva é a execução em produção pelo runbook
+  (esperado: 202 com `messageId`, entrega no worker, `analysis_runs` completed).
+- Se o QStash ainda rejeitar por outro motivo, o motivo agora aparece no log
+  (`QStash rejected the publish (HTTP 4xx): {"error": "..."}`) — diagnóstico
+  direto sem nova rodada de adivinhação.
+
+## 16. Como validar manualmente
 
 ```bash
 # 1. Suíte completa (52 testes, sem rede, sem banco real)
