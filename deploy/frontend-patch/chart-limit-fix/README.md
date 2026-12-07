@@ -105,3 +105,60 @@ Este erro é apenas do frontend. **Porém**, auditoria deste turno confirmou que
 ARAC-01** (publish QStash, integridade do worker, handler global, dependências do
 Vercel) — ver relatório da conversa. O backend em produção pode estar regredido
 independente deste patch.
+
+---
+
+# Atualização — causa raiz CONFIRMADA no repo `enricomalta/AracBOT-Page`
+
+Auditoria do repo (clone completo, 22 commits, `main` = `3497604`):
+
+1. **Onde o erro nascia**: `app/api/dashboard/route.ts` (versão anterior a
+   `36a0764`) tinha `const BASE_LIMIT = 2000` declarado, mas usava
+   `.limit(CHART_LIMIT)` **sem nunca declarar `CHART_LIMIT`** —
+   `git log -S "const CHART_LIMIT"` = vazio em todo o histórico. A referência
+   entrou no commit `8456985` (fix de chart range).
+2. **Como chegou a produção**: `next.config.mjs` tinha
+   `typescript.ignoreBuildErrors: true` — o compilador teria acusado
+   *TS2304: Cannot find name 'CHART_LIMIT'* e travado o build; a flag
+   silenciou. Em runtime, `Promise.all([...])` avaliou o primeiro `.limit(CHART_LIMIT)`,
+   lançou `ReferenceError`, o `catch` da rota devolveu
+   `{"error":"Falha ao consultar dados do AracBot","detail":"ReferenceError: CHART_LIMIT is not defined"}` (502).
+   (Detalhe: minifiers não renomeiam identificadores não declarados — por isso
+   o nome aparece literal no erro de produção.)
+3. **O bug pontual JÁ FOI CORRIGIDO na main**: `36a0764` (PR #9, já mergeado)
+   removeu todo o bloco Supabase + os dois returns "Falha ao consultar".
+   **Ação necessária**: garantir que o projeto Vercel do frontend rode a `main`
+   atual (redeploy). O erro só persiste se o deploy estiver anterior ao PR #9.
+
+## Patch de defesa (2 commits, validados)
+
+Validação no HEAD: `npx tsc --noEmit` → 0 erros; `npm run build` → sucesso,
+com as rotas nativas intactas (`/api/dashboard`, `/api/market/klines`,
+`/api/trade/purchase`, `/api/auth/*`).
+
+| Commit | Conteúdo |
+|---|---|
+| `0001` | Tipa os 8 callbacks `(row)` como `Record<string, any>` (TS7006, mecânico) **e remove `typescript.ignoreBuildErrors`** → `next build` volta a falhar em erro de tipo (o gate que faltava). |
+| `0002` | **Patch ARAC-01.4 aplicado na origem**: novo `app/api/[...slug]/route.ts` responde **JSON 404** para `/api/*` desconhecida, em vez do catch-all de páginas devolver HTML 200 do dashboard (X-Matched-Path: `/[...slug]` observado em produção). |
+
+Arquivos prontos (se preferir copiar manualmente em vez de `git am`):
+
+- `files/next.config.mjs` — substituir `next.config.mjs` (raiz).
+- `files/dashboard-route.ts` — substituir `app/api/dashboard/route.ts`.
+- `files/api-catchall-route.ts` — criar como `app/api/[...slug]/route.ts`.
+
+## Como aplicar
+
+```powershell
+cd D:\Dados\Coding\AracBot   # ou o clone local de enricomalta/AracBOT-Page
+git checkout main
+git pull
+git am "caminho\para\patches\0001-fix-tipar-callbacks-map-do-dashboard-e-reativar-type.patch"
+git am "caminho\para\patches\0002-fix-api-desconhecido-responde-JSON-404-em-vez-de-HTM.patch"
+git push origin main
+```
+
+> **Nota de acesso**: a conexão GitHub desta sessão tem escopo somente no repo
+> `enricomalta/AracBot` (push em `AracBOT-Page` → 403 "Resource not accessible
+> by integration"). Reconectar o GitHub na Arena com acesso ao `AracBOT-Page`
+> permite aplicar via PR automaticamente.
