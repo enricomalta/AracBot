@@ -10,3 +10,6 @@ __pycache__
 
 # env
 .env*
+
+# local artifacts (never commit)
+scripts/*.pkl
