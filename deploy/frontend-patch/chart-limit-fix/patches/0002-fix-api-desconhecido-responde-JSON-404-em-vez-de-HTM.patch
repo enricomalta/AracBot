@@ -1,0 +1,77 @@
+From 25160f519882a1cd2f52b2d8bfd310dd959e03fc Mon Sep 17 00:00:00 2001
+From: enricomalta <90053556+enricomalta@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 03:16:22 +0000
+Subject: [PATCH 2/2] fix: /api/* desconhecido responde JSON 404 em vez de HTML
+ 200 do dashboard
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Patch ARAC-01.4 (artefato deploy/frontend-patch/app-api-catchall-route.ts
+do repo enricomalta/AracBot) aplicado na origem: o catch-all
+app/[...slug]/page.tsx re-exporta o dashboard e respondia QUALQUER
+/api/* não reconhecida (ex.: /api/cron, /api/worker) com HTML 200 —
+mascarando falhas do backend (X-Matched-Path: /[...slug] observado em
+produção). Este handler em app/api/[...slug]/route.ts é mais específico
+que o catch-all de páginas para paths /api/* e responde JSON 404.
+
+Rotas nativas (dashboard, market/klines, trade/purchase, auth/*) são
+mais específicas que [...slug] e permanecem intocadas.
+---
+ app/api/[...slug]/route.ts | 44 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 44 insertions(+)
+ create mode 100644 app/api/[...slug]/route.ts
+
+diff --git a/app/api/[...slug]/route.ts b/app/api/[...slug]/route.ts
+new file mode 100644
+index 0000000..54bca4c
+--- /dev/null
++++ b/app/api/[...slug]/route.ts
+@@ -0,0 +1,44 @@
++// ARAC-01.4 — Frontend patch (place at: app/api/[...slug]/route.ts)
++//
++// ROOT CAUSE FIXED HERE: the dashboard catch-all page app/[...slug]/page.tsx
++// was answering every unknown /api/* path (e.g. /api/cron) with the dashboard
++// HTML and HTTP 200 (X-Matched-Path: /[...slug]). Next.js route precedence is
++// static > dynamic > catch-all, and /api/* is NOT reserved, so this route
++// handler — more specific than the page catch-all for /api/* paths — now
++// intercepts all unmatched API calls and answers JSON 404.
++//
++// Preserved by precedence: native route handlers under app/api/* (dashboard,
++// session, auth/login, auth/logout) are MORE specific than [...slug] and keep
++// working untouched.
++//
++// If BACKEND_ORIGIN is configured (single-domain mode, see next.config
++// rewrites variant), /api/cron, /api/worker and /api/approve-purchase are
++// rewritten to the FastAPI backend BEFORE filesystem routing, so they never
++// reach this handler. Without BACKEND_ORIGIN this handler makes them fail
++// loudly (404) instead of masking as a 200 HTML page.
++
++import { NextResponse } from "next/server";
++
++export const dynamic = "force-dynamic";
++
++const NOT_FOUND = { error: "not_found", message: "Unknown API endpoint" };
++
++export async function GET() {
++  return NextResponse.json(NOT_FOUND, { status: 404 });
++}
++
++export async function POST() {
++  return NextResponse.json(NOT_FOUND, { status: 404 });
++}
++
++export async function PUT() {
++  return NextResponse.json(NOT_FOUND, { status: 404 });
++}
++
++export async function PATCH() {
++  return NextResponse.json(NOT_FOUND, { status: 404 });
++}
++
++export async function DELETE() {
++  return NextResponse.json(NOT_FOUND, { status: 404 });
++}
+-- 
+2.39.5
+

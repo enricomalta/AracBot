@@ -1,0 +1,83 @@
+From 2ee554159d4eb16b0d2ae847e5f5365bc14e3d5f Mon Sep 17 00:00:00 2001
+From: enricomalta <90053556+enricomalta@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 03:16:22 +0000
+Subject: [PATCH 1/2] fix: tipar callbacks map do dashboard e reativar
+ type-check do build
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Causa raiz do 'ReferenceError: CHART_LIMIT is not defined' em produção:
+.limit(CHART_LIMIT) foi referenciado (8456985) sem nunca ter sido declarado
+(const CHART_LIMIT não existe em nenhum commit do histórico), e
+typescript.ignoreBuildErrors: true no next.config.mjs silenciou o erro
+TS2304 que teria travado o build — o bug chegou à produção e o catch da
+rota devolveu {error: 'Falha ao consultar dados do AracBot', detail:
+'ReferenceError: ...'} (502).
+
+36a0764 (PR #9) já removeu o bloco inteiro (bug pontual corrigido na main).
+Este commit fecha o buraco sistêmico:
+- Remove typescript.ignoreBuildErrors → next build volta a falhar em erro
+  de tipo (default do Next.js).
+- Tipa os 8 callbacks (row) como Record<string, any> (TS7006, mecânico,
+  zero mudança de comportamento).
+
+Validação: npx tsc --noEmit = 0 erros; npm run build = sucesso.
+---
+ app/api/dashboard/route.ts | 16 ++++++++--------
+ next.config.mjs            |  6 +++---
+ 2 files changed, 11 insertions(+), 11 deletions(-)
+
+diff --git a/app/api/dashboard/route.ts b/app/api/dashboard/route.ts
+index 034fa3d..c7d97d0 100644
+--- a/app/api/dashboard/route.ts
++++ b/app/api/dashboard/route.ts
+@@ -101,7 +101,7 @@ export async function GET(request: Request) {
+ 
+   return NextResponse.json({
+     ...empty,
+-    chart: priceRows.map((row) => ({
++    chart: priceRows.map((row: Record<string, any>) => ({
+       time: new Date(row.timestamp).toLocaleString('pt-BR'),
+       price: Number(row.close),
+     })),
+@@ -116,13 +116,13 @@ export async function GET(request: Request) {
+         ? { signal: latestPattern.prediction, confidence: Number(latestPattern.combined_confidence || latestPattern.confidence), pattern: latestPattern.pattern_name, price: Number(latestPattern.price_detection), timestamp: latestPattern.timestamp }
+         : null,
+     lastRun: latestRun ?? null,
+-    predictions: (predictionsData?.data ?? []).map((row) => [new Date(row.timestamp).toLocaleString('pt-BR'), timeframe, latest ? `$${Number(latest.close).toLocaleString('en-US')}` : '—', row.predicted_direction, '—', `${Number(row.confidence).toFixed(1)}%`, row.actual_direction ?? '—', row.was_correct === null ? '—' : row.was_correct ? 'Acerto' : 'Erro', '—', row.was_correct === null ? 'Pending' : 'Validated']),
+-    patterns: (detectedData?.data ?? []).map((row) => [row.pattern_name, row.timeframe, row.prediction, `${Number(row.combined_confidence || row.confidence).toFixed(1)}%`, new Date(row.timestamp).toLocaleString('pt-BR'), row.status]),
+-    signals: (collectedData?.data ?? []).map((row) => [new Date(row.timestamp).toLocaleString('pt-BR'), row.pattern, row.signal, `${Number(row.confidence).toFixed(1)}%`, `$${Number(row.price).toLocaleString('en-US')}`, row.pattern, 'AracBot', 'Active']),
+-    performance: (recipesData?.data ?? []).map((row) => ['ML Recipe', row.timeframe, String(row.total_predictions), `${Number(row.accuracy).toFixed(1)}%`, '—', new Date(row.created_at).toLocaleString('pt-BR')]),
+-    executions: (runsData?.data ?? []).map((row) => [new Date(row.started_at).toLocaleString('pt-BR'), row.status, row.finished_at ? 'Concluído' : 'Em execução', 'Supabase', '—', '—', row.error ?? 'Nenhum']),
+-    risk: (positionsData?.data ?? []).map((row) => [row.symbol, `${row.status} · ${row.quantity}`]),
+-    accuracy: (recipesData?.data ?? []).map((row) => ({ day: new Date(row.created_at).toLocaleDateString('pt-BR'), value: Number(row.accuracy) })),
++    predictions: (predictionsData?.data ?? []).map((row: Record<string, any>) => [new Date(row.timestamp).toLocaleString('pt-BR'), timeframe, latest ? `$${Number(latest.close).toLocaleString('en-US')}` : '—', row.predicted_direction, '—', `${Number(row.confidence).toFixed(1)}%`, row.actual_direction ?? '—', row.was_correct === null ? '—' : row.was_correct ? 'Acerto' : 'Erro', '—', row.was_correct === null ? 'Pending' : 'Validated']),
++    patterns: (detectedData?.data ?? []).map((row: Record<string, any>) => [row.pattern_name, row.timeframe, row.prediction, `${Number(row.combined_confidence || row.confidence).toFixed(1)}%`, new Date(row.timestamp).toLocaleString('pt-BR'), row.status]),
++    signals: (collectedData?.data ?? []).map((row: Record<string, any>) => [new Date(row.timestamp).toLocaleString('pt-BR'), row.pattern, row.signal, `${Number(row.confidence).toFixed(1)}%`, `$${Number(row.price).toLocaleString('en-US')}`, row.pattern, 'AracBot', 'Active']),
++    performance: (recipesData?.data ?? []).map((row: Record<string, any>) => ['ML Recipe', row.timeframe, String(row.total_predictions), `${Number(row.accuracy).toFixed(1)}%`, '—', new Date(row.created_at).toLocaleString('pt-BR')]),
++    executions: (runsData?.data ?? []).map((row: Record<string, any>) => [new Date(row.started_at).toLocaleString('pt-BR'), row.status, row.finished_at ? 'Concluído' : 'Em execução', 'Supabase', '—', '—', row.error ?? 'Nenhum']),
++    risk: (positionsData?.data ?? []).map((row: Record<string, any>) => [row.symbol, `${row.status} · ${row.quantity}`]),
++    accuracy: (recipesData?.data ?? []).map((row: Record<string, any>) => ({ day: new Date(row.created_at).toLocaleDateString('pt-BR'), value: Number(row.accuracy) })),
+     suggestions: suggestionsData?.data ?? [],
+     positions: positionsData?.data ?? [],
+   })
+diff --git a/next.config.mjs b/next.config.mjs
+index 4cd9948..70613c9 100644
+--- a/next.config.mjs
++++ b/next.config.mjs
+@@ -1,8 +1,8 @@
+ /** @type {import('next').NextConfig} */
+ const nextConfig = {
+-  typescript: {
+-    ignoreBuildErrors: true,
+-  },
++  // Type-checking re-enabled (default): a suppressed TS error hid the runtime
++  // ReferenceError 'CHART_LIMIT is not defined' that reached production.
++  // Do not re-add typescript.ignoreBuildErrors without a tracked decision.
+   images: {
+     unoptimized: true,
+   },
+-- 
+2.39.5
+
